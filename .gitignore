@@ -153,3 +153,6 @@ megatron_output/
 
 # ast template
 ast_index_file.py
+
+# Local infer test data (large JSON; do not commit)
+examples/infer/test_data/
