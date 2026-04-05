@@ -1,0 +1,444 @@
+{
+  "version": 10,
+  "description": "Stage3 谓词探针 v10：v9 基础上增强 near 探针（邻近、可分离间距，与 at/in front of/on 等区分）。",
+  "default_templates": [
+    "The subject is {predicate} the object.",
+    "Relationship: the subject is {predicate} the object.",
+    "In this image, the subject is {predicate} the object.",
+    "Scene graph edge: subject — {predicate} — object."
+  ],
+  "templates": {
+    "above": [
+      "the subject is above the object",
+      "the subject is located at a higher vertical elevation than the object, with clear empty space separating them",
+      "the visual evidence shows the subject suspended, floating, or positioned superiorly, with no direct physical contact with the object below",
+      "the spatial layout indicates the subject occupies a region of space directly overhead relative to the object",
+      "there is a distinct vertical gap, showing a spatial relationship where the subject overhangs or is elevated over the object"
+    ],
+    "across": [
+      "the subject is across the object",
+      "the subject horizontally spans, bridges, or extends from one side of the object's surface to the opposite side",
+      "the spatial layout indicates the subject stretching laterally over the width or length of the object, often creating a crossing path",
+      "the visual evidence shows a perpendicular or intersecting spatial relationship where the subject traverses the object",
+      "the subject forms a physical or visual bridge, connecting two opposing boundaries of the object"
+    ],
+    "against": [
+      "the subject is against the object",
+      "the subject is resting its weight or leaning laterally upon the object, creating direct physical resistance",
+      "there is a structural interaction where the subject makes physical contact with the object for support, often positioned at an angle",
+      "the visual evidence shows the subject pressing into or abutting the object, using it to prevent falling or to maintain stability",
+      "the object acts as a vertical or angled brace, sustaining the lateral weight of the leaning subject"
+    ],
+    "along": [
+      "the subject is along the object",
+      "the subject is positioned parallel to the boundary, edge, contour, or longitudinal axis of the object",
+      "the spatial arrangement follows a linear path, with the subject distributing itself adjacent to the object's length",
+      "the visual reasoning suggests the subject trails, borders, or aligns with the extending perimeter of the object",
+      "the interaction shows a continuous spatial proximity extending side-by-side with the object"
+    ],
+    "and": [
+      "the subject and the object",
+      "the subject and the object are co-present in the visual scene as distinct entities without a specific dominant physical interaction",
+      "the visual context groups the subject and the object together as separate but concurrent items sharing the same general environment",
+      "the reasoning identifies a logical or visual grouping where both the subject and the object are equally notable components of the scene",
+      "there is a copresence relationship, indicating the joint existence of the subject and the object in the current field of view"
+    ],
+    "at": [
+      "the subject is at the object",
+      "the subject is positioned in the exact specific location, threshold, or immediate functional station of the object",
+      "the spatial evidence places the subject precisely situated by or attending to the object's specific location, such as a desk or a door",
+      "the relationship defines a pinpointed spatial coordinate where the subject is actively present near the object",
+      "the visual reasoning suggests the subject has arrived at or is stationed right beside the target object"
+    ],
+    "attached to": [
+      "the subject is attached to the object",
+      "the subject is permanently or temporarily fastened, bound, tied, or mechanically joined to the object",
+      "the visual evidence indicates a solid physical connection where the subject is structurally secured to the object",
+      "there is a mechanical or physical linkage, preventing the subject and object from easily separating",
+      "the structural relationship shows a localized joint or binding point integrating the subject onto the object"
+    ],
+    "behind": [
+      "the subject is behind the object",
+      "the subject is located further back in the depth of the visual field, positioned to the rear of the object",
+      "the spatial relationship reveals the subject is partially occluded, shadowed, or visually blocked by the object located in the foreground",
+      "the 3D spatial layout confirms the object stands between the viewer's perspective and the subject",
+      "the visual reasoning identifies a depth ordering where the subject is tucked away to the back side of the object"
+    ],
+    "belonging to": [
+      "the subject is belonging to the object",
+      "the subject is the personal property, distinct possession, or inherent accessory legally or functionally owned by the object",
+      "the relationship defines ownership, where the subject is visually or contextually associated as the property of the object",
+      "the reasoning indicates the subject, such as a piece of gear or item, is assigned to or carried by the specific object entity",
+      "there is a possessive link indicating the subject is an item under the control or ownership of the object"
+    ],
+    "between": [
+      "the subject is between the object",
+      "the subject is spatially located in the middle gap, flanked and surrounded by the multiple components of the object",
+      "the spatial layout isolates the subject in the central empty space separating the surrounding or opposing object entities",
+      "the visual evidence positions the subject intermediately, with parts of the object present on at least two distinct sides of it",
+      "the subject occupies the dividing space, acting as a visual separator for the elements of the object"
+    ],
+    "carrying": [
+      "the subject is carrying the object",
+      "the subject is actively supporting the weight of the object while transporting or moving it through the space",
+      "the functional locomotion shows the subject, often a person or vehicle, lifting and bearing the load of the object",
+      "there is a dynamic physical interaction implying the continuous transport of the object by the subject",
+      "the visual reasoning confirms the object's weight is entirely sustained by the moving subject, indicating a bearing and hauling action"
+    ],
+    "covered in": [
+      "the subject is covered in the object",
+      "the subject's entire exterior surface is heavily coated, smeared, blanketed, or enveloped by the material of the object",
+      "the visual appearance shows the object acting as a dense layer spreading comprehensively across and hiding the subject's original surface",
+      "there is a pervasive physical state where the object, often a substance or numerous small items, coats the subject entirely",
+      "the reasoning points to a surface interaction where the subject is engulfed or heavily dusted by the object"
+    ],
+    "covering": [
+      "the subject is covering the object",
+      "the subject acts as a blanket, lid, canopy, or shield positioned over the object, physically concealing it from view",
+      "there is a physical interaction where the subject is spread atop the object to protect, warm, or enclose it",
+      "the visual evidence shows the subject draped over or resting widely upon the object, blocking the object's top surface",
+      "the spatial layout reveals the subject effectively hiding or sheltering the underlying object"
+    ],
+    "eating": [
+      "the subject is eating the object",
+      "the subject, typically an animate being, is actively consuming the object, placing it into the mouth for nourishment",
+      "the biological interaction involves the subject biting, chewing, swallowing, or ingesting the object as a food source",
+      "the visual evidence captures a feeding action where the subject is interacting orally with the object",
+      "the functional reasoning confirms the object serves as sustenance currently being consumed by the subject"
+    ],
+    "flying in": [
+      "the subject is flying in the object",
+      "the subject is airborne, actively navigating, soaring, or gliding through the atmospheric medium or space defined by the object",
+      "the visual evidence shows the subject suspended in the air without ground support, utilizing the object's spatial volume for flight",
+      "the locomotory action is aerial, with the subject moving through the sky, air, or specific atmospheric object",
+      "the spatial relationship indicates an airborne entity traveling within the boundaries of an aerial environment"
+    ],
+    "for": [
+      "the subject is for the object",
+      "the subject serves a specific functional purpose, uniquely designed or intended to benefit, support, or be used with the object",
+      "there is a clear intent-based or teleological relationship where the subject's existence is dedicated to the object",
+      "the reasoning suggests the subject acts as a necessary accessory, preparation, or dedicated tool specifically targeting the object",
+      "the functional logic defines a designated pairing where the subject is meant to accompany or assist the object"
+    ],
+    "from": [
+      "the subject is from the object",
+      "the subject originates, is detached, or is structurally/conceptually derived from the primary source of the object",
+      "the visual or logical relationship indicates the object is the starting point, origin location, or base material of the subject",
+      "the reasoning points to a directional or historical trajectory moving away from the source object toward the subject",
+      "the spatial evidence may show the subject emerging, falling, or separating out of the object"
+    ],
+    "growing on": [
+      "the subject is growing on the object",
+      "the subject, typically a plant, fungus, or organic matter, is biologically rooted to and developing upon the surface of the object",
+      "the structural relationship shows organic life naturally spreading, sustaining itself, and physically attached to the object",
+      "the visual evidence confirms a biological interaction where the object serves as a substrate or host for the subject's growth",
+      "there is a natural proliferation of the subject anchored directly into or onto the static object"
+    ],
+    "hanging from": [
+      "the subject is hanging from the object",
+      "the subject is suspended downward by gravity, structurally secured to the object at the top while its bottom is unattached and dangling",
+      "the physical state shows the subject's entire weight supported from above by the object, acting under the force of gravity",
+      "the structural interaction reveals a top-down attachment point where the subject relies on the object to keep it aloft",
+      "the visual reasoning indicates a suspended pendulum-like or drooping relationship relative to the upper object"
+    ],
+    "has": [
+      "the subject has the object",
+      "the subject visually possesses, contains, or features the object as a distinct physical attribute, characteristic, or carried accessory",
+      "the structural relationship demonstrates the object is an equipped item, innate physical feature, or contained element belonging to the subject",
+      "the reasoning confirms a whole-to-part or possessor-to-possession linkage, indicating the object is a notable inclusion of the subject",
+      "the visual evidence simply shows the subject is accompanied by or characterized by the presence of the object upon it"
+    ],
+    "holding": [
+      "the subject is holding the object",
+      "the subject is using its hands, fingers, or specific appendages to maintain a firm physical grip on the object",
+      "the specific interaction shows active manual grasping, tightly securing the object without necessarily implying bodily transport",
+      "the visual reasoning confirms a deliberate hand-to-object contact designed to manipulate, support, or retain the object",
+      "there is a localized physical restraint where the subject's limb is wrapped around or pinching the object"
+    ],
+    "in": [
+      "the subject is in the object",
+      "the subject is physically contained, enclosed, or deeply enveloped within the internal boundaries or 3D volume of the object",
+      "the spatial relationship definitively places the subject inside the physical receptacle, room, or perimeter defining the object",
+      "the visual evidence shows the object surrounding the subject on multiple sides, acting as a container or encompassing environment",
+      "the reasoning confirms the subject occupies the interior hollow or internal capacity of the object"
+    ],
+    "in front of": [
+      "the subject is in front of the object",
+      "the subject is positioned ahead of the object along the depth axis, located closer to the camera, viewer, or natural forward direction",
+      "the spatial layout ensures the subject is in the foreground, potentially partially occluding or masking the object situated behind it",
+      "the 3D reasoning establishes a depth ordering where the subject precedes the object in the visual plane",
+      "the visual evidence places the subject at the anterior or face-side of the object"
+    ],
+    "laying on": [
+      "the subject is laying on the object",
+      "the subject is placed in a flat, horizontal, and resting posture, completely supported by the exterior surface of the object",
+      "the physical interaction indicates an inanimate or stationary subject has been set down horizontally upon the object's foundation",
+      "the visual reasoning confirms a lack of active upright posture, with the subject distributing its mass across the object's top",
+      "there is a passive weight-bearing relationship involving surface contact and horizontal orientation"
+    ],
+    "looking at": [
+      "the subject is looking at the object",
+      "the subject, an animate being, is directing its eyes, face, and visual attention intentionally towards the specific location of the object",
+      "the cognitive and visual interaction focuses the subject's line of sight and deliberate gaze directly upon the target object",
+      "the reasoning implies visual perception, where the subject's head orientation indicates active observation of the object",
+      "the visual evidence establishes a line-of-sight vector originating from the subject's eyes and terminating at the object"
+    ],
+    "lying on": [
+      "the subject is lying on the object",
+      "the subject, usually animate, is in a recumbent, horizontal posture, resting its body weight entirely upon the supportive object",
+      "the structural posture shows the subject resting flatly, often sleeping or relaxing, on the surface provided by the object",
+      "the reasoning confirms a physiological state of rest where the subject stretches out horizontally over the object",
+      "the bodily interaction relies completely on the object to bear the distributed horizontal weight of the subject"
+    ],
+    "made of": [
+      "the subject is made of the object",
+      "the subject is physically constructed, manufactured, or primarily composed of the raw material substance of the object",
+      "the elemental relationship defines the object as the core building material forming the physical structure of the subject",
+      "the visual reasoning identifies the texture, appearance, or structural integrity of the subject as being derived from the object material",
+      "there is a material composition link indicating the subject is fabricated entirely or mostly from the object"
+    ],
+    "mounted on": [
+      "the subject is mounted on the object",
+      "the subject is rigidly installed, fixed, or permanently secured to the object, which acts as a sturdy structural base or wall",
+      "the visual evidence indicates a stable, often mechanical or hardware-based attachment fixing the subject firmly atop or onto the object",
+      "the structural reasoning confirms the subject is not merely resting, but is anchored or bracketed to the object",
+      "there is a fixed installation relationship ensuring the subject remains stationary relative to the supporting object"
+    ],
+    "near": [
+      "the subject is near the object",
+      "the subject is located in close physical proximity to the object, separated by merely a minimal spatial distance in the environment",
+      "the spatial arrangement defines the subject and object as adjacent neighbors in the immediate vicinity without necessarily making direct contact",
+      "the visual reasoning establishes a short distance metric between the two entities, placing them in the same localized zone",
+      "there is a localized spatial grouping without the strict requirement of touching or specific functional interaction"
+    ],
+    "of": [
+      "the subject is of the object",
+      "the subject is a constituent element, defining characteristic, anatomical part, or inherent component forming the broader object",
+      "the relationship identifies the subject as a specific piece, segment, or descriptor that intrinsically belongs to and defines the object",
+      "the visual reasoning suggests a part-whole taxonomy, where the subject cannot be fully defined without referencing the overarching object",
+      "the subject acts as a fractional part, material composition, or specific derivative feature of the entire object entity"
+    ],
+    "on": [
+      "the subject is on the object",
+      "the subject is in direct physical contact with the exterior surface of the object, relying on it entirely for weight-bearing support",
+      "the spatial layout requires the subject to be touching and resting upon the upper face of the object, which acts as its physical foundation",
+      "the visual evidence indicates the object provides a supporting platform or ground underneath the subject against gravity",
+      "there is a clear physical interaction where the subject sits atop the object, utilizing its surface to prevent falling"
+    ],
+    "on back of": [
+      "the subject is on back of the object",
+      "the subject is positioned directly upon the rear, dorsal, or posterior surface of the object",
+      "the spatial layout specifically targets the reverse or backside of the object as the resting place or attachment point for the subject",
+      "the visual reasoning relies on identifying the front-back orientation of the object, placing the subject on its trailing side",
+      "there is a physical or spatial interaction explicitly localized to the dorsal anatomy or rear structure of the object"
+    ],
+    "over": [
+      "the subject is over the object",
+      "the subject is located vertically higher than the object, often spanning, hovering, or forming a spatial canopy across its width",
+      "the spatial arrangement indicates a superior vertical position, arching or positioned above the object without necessarily resting directly on it",
+      "the visual evidence shows the subject covering the top airspace of the object, acting as an overhang or higher layer",
+      "the reasoning establishes a top-down spatial dominance where the subject crosses or covers the vertical footprint of the object"
+    ],
+    "painted on": [
+      "the subject is painted on the object",
+      "the subject exists as a two-dimensional visual design, graphic, text, or pigment permanently applied to the surface of the object",
+      "the relationship shows the subject is not a 3D structural object, but a flat marking, coating, or artwork integrated into the object's exterior",
+      "the visual reasoning confirms the subject is an aesthetic or informational layer visually adhering to the physical object",
+      "there is a surface-level modification where the subject acts as ink, paint, or decal fused to the object"
+    ],
+    "parked on": [
+      "the subject is parked on the object",
+      "the subject, operating as a vehicle, is completely stationary, turned off, and resting its wheels or base upon the ground object",
+      "the functional state confirms the subject is an immobile vehicular entity stationed securely upon the supporting surface or designated object",
+      "the visual reasoning identifies a non-active transit state, with the machine resting in a designated storage or resting location on the object",
+      "there is a specific vehicle-to-surface interaction implying a prolonged state of rest and weight-bearing support"
+    ],
+    "part of": [
+      "the subject is part of the object",
+      "the subject is a structural fraction, bodily appendage, anatomical segment, or mechanical component physically integrated into the whole object",
+      "the structural taxonomy defines the subject as an inseparable constituent piece naturally assembling the complete object",
+      "the visual reasoning confirms a systemic whole-part relationship where removing the subject would alter the integrity of the object",
+      "there is a distinct sub-component relationship, showing the subject belongs to the unified architecture of the object"
+    ],
+    "playing": [
+      "the subject is playing the object",
+      "the subject is actively engaging with the object for recreation, utilizing it as a game, sport equipment, or musical instrument",
+      "the dynamic interaction involves the subject skillfully, athletically, or playfully manipulating the object for entertainment or performance",
+      "the visual reasoning implies a structured recreational activity where the object is the focal tool of the subject's amusement",
+      "there is an active functional utilization of the object strictly for ludic, competitive, or musical purposes by the subject"
+    ],
+    "riding": [
+      "the subject is riding the object",
+      "the subject is straddling or sitting securely upon the object, actively utilizing it for locomotion, transportation, or guided travel",
+      "the functional dynamic shows the subject controlling, balancing on, and moving along with the object, which serves as a mobile mount",
+      "the visual reasoning confirms a symbiotic travel relationship where the object provides vehicular or animal-based mobility to the subject",
+      "there is an active transport interaction involving weight support by the object and directional control by the subject"
+    ],
+    "says": [
+      "the subject says the object",
+      "the subject visibly displays the object as written text, printed words, symbolic numbers, or a readable linguistic message",
+      "the visual evidence captures the object as explicit semantic or readable information inscribed, painted, or screened upon the surface of the subject",
+      "the reasoning establishes a communication relationship where the subject acts as a sign or medium conveying the object's text",
+      "there is an informational property where the object is the literal quote or textual content found on the subject"
+    ],
+    "sitting on": [
+      "the subject is sitting on the object",
+      "the subject is in a seated posture, resting predominantly on its buttocks or lower torso, supported against gravity by the surface of the object",
+      "the bodily interaction strictly involves a folded or seated anatomical position, utilizing the object as a chair, bench, or stable resting surface",
+      "the visual reasoning confirms the subject's weight is transferred to the object via the lower back or pelvic region in a non-standing state",
+      "there is a specific weight-bearing posture indicating resting upright upon the object's foundation"
+    ],
+    "standing on": [
+      "the subject is standing on the object",
+      "the subject is maintaining an erect, vertical posture, supporting its entire body weight firmly on its feet, paws, or lower limbs upon the object",
+      "the physical interaction relies on the subject actively balancing upright, using the object as a solid, weight-bearing ground for stability",
+      "the visual reasoning confirms a perpendicular stance where the object acts as the floor or base supporting the full vertical load of the subject",
+      "there is a functional biomechanical relationship indicating upright equilibrium maintained atop the object"
+    ],
+    "to": [
+      "the subject is to the object",
+      "the subject is physically directed towards, structurally extending to, or functionally connected specifically in the direction of the object",
+      "the relational vector indicates a clear physical alignment or directional linkage pointing directly from the subject to the object",
+      "the visual reasoning suggests a trajectory, attachment path, or oriented focus linking the subject definitively to the target object",
+      "there is a spatial orientation indicating the destination or terminal point of the subject is the object"
+    ],
+    "under": [
+      "the subject is under the object",
+      "the subject is spatially located beneath, below, or at a lower vertical elevation than the object, often heavily shadowed or covered by it",
+      "the spatial relationship definitively positions the subject vertically inferior to the object, with the object providing overhead cover or a ceiling",
+      "the visual reasoning confirms the object is situated directly above the subject, potentially obscuring it from a top-down view",
+      "there is a vertical stacking order where the subject occupies the bottom spatial tier relative to the elevated object"
+    ],
+    "using": [
+      "the subject is using the object",
+      "the subject is actively operating, manipulating, or employing the object as a functional tool or instrument to complete a specific task",
+      "the purposeful interaction shows the subject handling the object specifically to leverage its intended mechanical, digital, or practical function",
+      "the visual reasoning confirms the object is not merely held, but is actively participating in an action driven by the subject",
+      "there is a utilitarian relationship where the subject extracts utility, function, or mechanical advantage from the object"
+    ],
+    "walking in": [
+      "the subject is walking in the object",
+      "the subject is actively moving on foot, navigating through the enclosed interior space, physical medium, or defined atmospheric environment of the object",
+      "the locomotory action places the subject stepping forward within the three-dimensional boundaries or volume contained by the object",
+      "the visual reasoning shows pedestrian transit occurring strictly inside the perimeter or fluid (like water/snow) of the object",
+      "there is an enclosed kinetic relationship where the object forms the surrounding environment for the subject's walking motion"
+    ],
+    "walking on": [
+      "the subject is walking on the object",
+      "the subject is moving forward on foot, with its lower limbs continuously making contact and bearing alternating weight across the exterior surface of the object",
+      "the dynamic interaction shows active pedestrian locomotion utilizing the external face of the object as a solid pathway, ground, or supporting floor",
+      "the visual reasoning confirms a kinetic, weight-bearing relationship where the subject steps across the top boundary of the object",
+      "there is a continuous biomechanical interaction with the surface of the object to enable forward pedestrian travel"
+    ],
+    "watching": [
+      "the subject is watching the object",
+      "the subject is intensely focused, continuously observing, and monitoring the ongoing actions, changing state, or movements of the object",
+      "the visual and cognitive attention is rigidly locked onto the object, suggesting sustained observation rather than a brief, passive glance",
+      "the reasoning establishes a strong line-of-sight interaction where the subject's posture and gaze indicate active visual tracking of the object",
+      "there is an intent-driven observational relationship indicating the subject is visually consuming the events involving the object"
+    ],
+    "wearing": [
+      "the subject is wearing the object",
+      "the subject is actively outfitted with the object, which serves as an article of clothing, protective accessory, or functional gear draped on their body",
+      "the specific visual relationship shows the object fitted specifically to the subject's anatomy for purposes of dress, protection, or personal fashion",
+      "the structural reasoning confirms the object is an enveloping or adorning item completely supported by and conforming to the body of the subject",
+      "there is an apparel-based interaction showing the object is currently dressing or covering a part of the subject"
+    ],
+    "wears": [
+      "the subject wears the object",
+      "the subject has the object adorned upon its person, currently utilizing it as apparel, footwear, or a habitually worn personal accessory",
+      "the bodily relationship confirms the object is an item of clothing or equipment actively outfitted and displayed on the physical form of the subject",
+      "the visual evidence indicates a state of dress where the object is an integrated sartorial element on the subject",
+      "the reasoning shows a steady state of being clothed or accessorized by the specific object item"
+    ],
+    "with": [
+      "the subject is with the object",
+      "the subject is accompanied by, positioned alongside, or physically interacting with the object, sharing the exact same localized context",
+      "the relational co-presence strongly indicates the subject and object are grouped together, actively engaged, or in immediate possession of one another",
+      "the visual reasoning suggests a meaningful pairing where the subject and object are relevant to each other's current state or action",
+      "there is a broad inclusive relationship indicating shared space, shared activity, or a generalized association between the subject and the object"
+    ]
+  },
+  "relation_families": {
+    "spatial_layout": [
+      "above",
+      "across",
+      "against",
+      "along",
+      "behind",
+      "between",
+      "in front of",
+      "near",
+      "over",
+      "under",
+      "from",
+      "to"
+    ],
+    "contact_placement": [
+      "attached to",
+      "hanging from",
+      "lying on",
+      "laying on",
+      "mounted on",
+      "on back of",
+      "painted on",
+      "sitting on",
+      "standing on",
+      "on",
+      "growing on",
+      "walking on",
+      "walking in",
+      "flying in",
+      "in",
+      "at",
+      "parked on"
+    ],
+    "possession_composition": [
+      "belonging to",
+      "has",
+      "of",
+      "part of",
+      "with",
+      "wears",
+      "wearing",
+      "made of",
+      "covered in",
+      "covering",
+      "and",
+      "for"
+    ],
+    "agentive_action": [
+      "carrying",
+      "eating",
+      "holding",
+      "looking at",
+      "playing",
+      "riding",
+      "says",
+      "using",
+      "watching"
+    ]
+  },
+  "family_templates": {
+    "spatial_layout": [
+      "[Level: spatial] The subject is {predicate} the object.",
+      "Geometric layout: subject {predicate} object."
+    ],
+    "contact_placement": [
+      "[Level: contact/placement] The subject is {predicate} the object.",
+      "Support or pose: subject {predicate} object."
+    ],
+    "possession_composition": [
+      "[Level: possession/composition] The subject is {predicate} the object.",
+      "Part-whole or attribute: subject {predicate} object."
+    ],
+    "agentive_action": [
+      "[Level: action/perception] The subject is {predicate} the object.",
+      "Interaction: subject {predicate} object."
+    ]
+  },
+  "level_annotation": {
+    "scheme": "relation_families + family_templates",
+    "note": "v10: 无 per-predicate 跳过族级句；全体谓词统一合并 family_templates。关闭族级句用 --no_predicate_level_families"
+  }
+}

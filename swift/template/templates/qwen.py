@@ -430,7 +430,19 @@ class Qwen2VLTemplate(Template):
     def packing_row(self, row: List[Dict[str, Any]]) -> Dict[str, Any]:
         for r in row:
             r_copy = r.copy()
-            r_copy['input_ids'] = torch.tensor(r_copy['input_ids'])[None]
+            ids = r_copy.get('input_ids')
+            if isinstance(ids, torch.Tensor):
+                t = ids.long()
+            else:
+                t = torch.tensor(ids, dtype=torch.long)
+            # get_rope_index (Qwen3-VL) expects 2D [batch, seq]; 1D causes IndexError on input_ids.shape[1]
+            if t.dim() == 0:
+                t = t.unsqueeze(0)
+            if t.dim() == 1:
+                t = t.unsqueeze(0)
+            elif t.dim() > 2:
+                t = t.reshape(1, -1)
+            r_copy['input_ids'] = t
             r['position_ids'] = self._get_position_ids(r_copy)
         packed = super().packing_row(row)
         return packed

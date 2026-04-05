@@ -84,28 +84,50 @@ class OnlineContrastiveLoss(BaseLoss):
 
 
 def _parse_multi_negative_sentences(sentences, labels, hard_negatives=None):
+    """Split by anchor markers in labels; returns (split_tensors, hn_eff per group)."""
     split_indices = torch.nonzero(labels, as_tuple=False).squeeze().tolist()
     if isinstance(split_indices, int):
         split_indices = [split_indices]
     split_indices.append(len(labels))
     split_indices = np.array(split_indices) + np.array(list(range(len(split_indices))))
     split_tensors = []
+    hn_per_group = []
 
     for i in range(len(split_indices) - 1):
         start = split_indices[i]
         end = split_indices[i + 1]
         split_part = sentences[start:end]
+        hn = None
         if hard_negatives is not None:
-            negatives = len(split_part) - 2
-            assert negatives > 0
-            if negatives > hard_negatives:
-                split_part = split_part[:hard_negatives + 2]
-            elif negatives < hard_negatives:
-                selected = np.random.choice(list(range(negatives)), size=hard_negatives - negatives, replace=True)
-                selected += 1  # skip positive
-                split_part = torch.cat((split_part, split_part[selected]), dim=0)
+            hn = int(hard_negatives)
+            n_seq = split_part.shape[0]
+            P = n_seq - 1 - hn
+            if P < 1:
+                pos_env = os.environ.get('INFONCE_NUM_POSITIVES')
+                if pos_env is not None:
+                    P = int(pos_env)
+                else:
+                    P = 1
+                hn = n_seq - 1 - P
+                if hn < 0:
+                    raise ValueError(
+                        f'InfoNCE split: n_seq={n_seq} too small for anchor + P={P} positives; '
+                        f'set INFONCE_NUM_POSITIVES (actual P) or fix data / padding so rows match labels.')
+            need = 1 + P + hn
+            if n_seq > need:
+                split_part = split_part[:need]
+            elif n_seq < need:
+                n_neg_current = n_seq - 1 - P
+                if n_neg_current < 1:
+                    raise ValueError(
+                        f'InfoNCE split: need at least 1 negative row to pad, got n_seq={n_seq}, P={P}')
+                selected = np.random.choice(
+                    list(range(n_neg_current)), size=hn - n_neg_current, replace=True)
+                neg_slice = split_part[1 + P:]
+                split_part = torch.cat((split_part, neg_slice[selected]), dim=0)
         split_tensors.append(split_part)
-    return split_tensors
+        hn_per_group.append(hn)
+    return split_tensors, hn_per_group
 
 
 class InfonceLoss(BaseLoss):
@@ -154,35 +176,56 @@ class InfonceLoss(BaseLoss):
         # split tensors into single sample
         # for example: batch_size=2 with tensor anchor(1)+positive(1)+negatives(3) + anchor(1)+positive(1)+negatives(2)
         # labels will be [1,0,0,0,1,0,0], meaning 1 positive, 3 negatives, 1 positive, 2 negatives
-        split_tensors = _parse_multi_negative_sentences(sentences, labels, hard_negatives)
+        split_tensors, hn_per_group = _parse_multi_negative_sentences(sentences, labels, hard_negatives)
+        if use_batch and hard_negatives is not None:
+            for t, hn in zip(split_tensors, hn_per_group):
+                if hn is not None and t.size(0) - 1 - hn > 1:
+                    raise ValueError(
+                        'Multi-positive InfoNCE (anchor + P>1 positives + negatives) requires '
+                        'INFONCE_USE_BATCH=False; e.g. export INFONCE_USE_BATCH=False')
         loss = 0
         can_batched = hard_negatives is not None
         if hard_negatives is None and len(set([s.shape[0] for s in split_tensors])) == 1:
             # all tensors have the same batch size
             can_batched = True
+        # torch.stack requires identical shapes; multi-positive gives 1+P+N different across samples.
+        uniform_for_stack = bool(split_tensors) and all(t.shape == split_tensors[0].shape for t in split_tensors)
+        uniform_hn = (
+            bool(hn_per_group) and hn_per_group[0] is not None and all(h == hn_per_group[0] for h in hn_per_group))
+        stack_ok = uniform_for_stack and (hard_negatives is None or uniform_hn)
         if not use_batch:
             # only calculate loss inside one sample
-            if can_batched:
-                # negative numbers are equal
-                # [B, neg+2, D]
+            if can_batched and stack_ok:
                 sentences = torch.stack(split_tensors, dim=0)
-                # [B, 1, D] * [B, neg+1, D]
-                similarity_matrix = torch.matmul(sentences[:, 0:1], sentences[:, 1:].transpose(1, 2)) / temperature
-                # The positive one is the first element
-                labels = torch.zeros(len(split_tensors), dtype=torch.int64).to(sentences.device)
-                loss = nn.CrossEntropyLoss()(similarity_matrix.squeeze(1), labels)
+                similarity_matrix = torch.matmul(sentences[:, 0:1], sentences[:, 1:].transpose(1, 2)).squeeze(1)
+                if hard_negatives is not None:
+                    hn0 = hn_per_group[0]
+                    P = sentences.size(1) - 1 - hn0
+                    logits = similarity_matrix / temperature
+                    log_denom = torch.logsumexp(logits, dim=-1)
+                    log_num = torch.logsumexp(logits[:, :P], dim=-1)
+                    loss = -(log_num - log_denom).mean()
+                else:
+                    similarity_matrix = similarity_matrix / temperature
+                    labels = torch.zeros(len(split_tensors), dtype=torch.int64).to(sentences.device)
+                    loss = nn.CrossEntropyLoss()(similarity_matrix, labels)
             else:
                 # the negative numbers may be different, use for loop
-                for tensor in split_tensors:
-                    # [D] * [neg+1, D]
-                    similarity_matrix = torch.matmul(tensor[0], tensor[1:].T) / temperature
-                    # The positive one is the first element
-                    labels = torch.tensor(0).to(tensor.device)
-                    loss += nn.CrossEntropyLoss()(similarity_matrix, labels)
+                for tensor, hn in zip(split_tensors, hn_per_group):
+                    if hard_negatives is None:
+                        similarity_matrix = torch.matmul(tensor[0], tensor[1:].T) / temperature
+                        labels = torch.tensor(0).to(tensor.device)
+                        loss += nn.CrossEntropyLoss()(similarity_matrix, labels)
+                    else:
+                        P = tensor.size(0) - 1 - hn
+                        logits = torch.matmul(tensor[0], tensor[1:].T) / temperature
+                        log_denom = torch.logsumexp(logits, dim=-1)
+                        log_num = torch.logsumexp(logits[:P], dim=-1)
+                        loss += -(log_num - log_denom)
                 # avg between all batches in one gpu
                 loss /= len(split_tensors)
         else:
-            if can_batched:
+            if can_batched and stack_ok:
                 # [B, neg+2, D]
                 sentences = torch.stack(split_tensors, dim=0)
                 # base q->d similarities (includes own positive and all in-batch documents)

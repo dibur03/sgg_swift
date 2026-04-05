@@ -3,6 +3,7 @@ import hashlib
 import inspect
 import math
 import os
+from numbers import Integral
 import random
 import re
 from collections import defaultdict
@@ -417,13 +418,31 @@ class Template(ProcessorMixin):
             anchor_encoded = self._encode_truncated(anchor)
             for key in anchor_encoded:
                 _encoded[f'anchor_{key}'] = anchor_encoded[key]
-            positive = inputs.positive
-            if isinstance(positive, list):
-                positive = positive[0]
-            positive_encoded = self._encode_truncated(positive)
-            for key in positive_encoded:
-                _encoded[f'positive_{key}'] = positive_encoded[key]
+            positive_list = inputs.positive
+            if not positive_list:
+                raise ValueError('embedding task requires at least one `inputs.positive` sample.')
+            if len(positive_list) == 1:
+                positive_encoded = self._encode_truncated(positive_list[0])
+                for key in positive_encoded:
+                    _encoded[f'positive_{key}'] = positive_encoded[key]
+            else:
+                _all_positive_keys = set()
+                for idx, pos in enumerate(positive_list):
+                    pe = self._encode_truncated(pos)
+                    _tmp_positive_keys = set()
+                    for key in pe:
+                        positive_key = f'positive_{key}'
+                        _all_positive_keys.add(positive_key)
+                        _tmp_positive_keys.add(positive_key)
+                        if positive_key not in _encoded:
+                            _encoded[positive_key] = [None] * idx
+                        _encoded[positive_key].append(pe[key])
+                    for miss_key in (_all_positive_keys - _tmp_positive_keys):
+                        _encoded[miss_key].append(None)
+            # Length 1+P+N to match anchor + P positives + N negatives rows (Infonce split / INFONCE_HARD_NEGATIVES).
             labels.append(float(inputs.chosen.label) if inputs.chosen.label is not None else 1.0)
+            for _ in range(len(positive_list) + len(inputs.negative)):
+                labels.append(0.0)
 
             _all_negative_keys = set()
             for idx, negative in enumerate(inputs.negative):
@@ -438,7 +457,6 @@ class Template(ProcessorMixin):
                     _encoded[negative_key].append(negative_encoded[key])
                 for miss_key in (_all_negative_keys - _tmp_negative_keys):
                     _encoded[miss_key].append(None)
-                labels.append(0.0)
 
             _encoded['labels'] = labels
         else:
@@ -591,16 +609,59 @@ class Template(ProcessorMixin):
         keys = set()
         length = []
         is_3d_position_ids = False
+
+        def _infer_seq_len(x):
+            if x is None:
+                return 0
+            if isinstance(x, torch.Tensor):
+                return int(x.shape[-1]) if x.dim() > 0 else int(x.numel())
+            if isinstance(x, (list, tuple)):
+                return len(x)
+            if isinstance(x, Integral):
+                return 1
+            if hasattr(x, 'shape'):
+                shp = x.shape
+                return int(shp[-1]) if len(shp) > 0 else 0
+            return len(x)
+
+        def _packing_field_to_list(val):
+            """Normalize fragment values so packing can concatenate with extend (not list+int)."""
+            if val is None:
+                return []
+            if isinstance(val, (list, tuple)):
+                return list(val)
+            if isinstance(val, torch.Tensor):
+                if val.dim() == 0:
+                    return [val.item()]
+                if val.dim() == 1:
+                    return val.tolist()
+                return val.reshape(-1).tolist()
+            if isinstance(val, Integral):
+                return [int(val)]
+            if isinstance(val, float):
+                return [val]
+            if hasattr(val, 'tolist'):
+                t = val.tolist()
+                return t if isinstance(t, list) else [t]
+            return [val]
+
         for r in row:
             if isinstance(r.get('position_ids'), torch.Tensor) and r['position_ids'].dim() == 3:
                 is_3d_position_ids = True
             keys.update(r.keys())
-            length.append(r['length'])
+            if r.get('length') is not None:
+                length.append(r['length'])
+            else:
+                lid, lbl = r.get('input_ids'), r.get('labels')
+                length.append(max(_infer_seq_len(lid), _infer_seq_len(lbl)))
         for key in keys:
             if key == 'position_ids' and is_3d_position_ids:
                 packed[key] = torch.cat([x.get(key) for x in row], dim=-1)
             elif key in {'input_ids', 'labels', 'loss_scale', 'position_ids'}:
-                packed[key] = sum((x.get(key) or [] for x in row), start=[])
+                merged = []
+                for x in row:
+                    merged.extend(_packing_field_to_list(x.get(key)))
+                packed[key] = merged
             elif key == 'channel':
                 packed[key] = [x.get(key) for x in row]
         if 'position_ids' not in packed:
@@ -1634,6 +1695,20 @@ class Template(ProcessorMixin):
             if 'input_ids' in b:
                 new_batch += [b]
             else:
+                for key in list(b.keys()):
+                    if key.startswith('positive_') and isinstance(b[key], list):
+                        value_list = b[key]
+                        suffix = key[len('positive_'):]
+                        for i, value in enumerate(value_list):
+                            b[f'positive{i}_{suffix}'] = value
+                        b.pop(key)
+
+                max_pos = 0
+                for k in b.keys():
+                    m = re.match(r'^positive(\d+)_', k)
+                    if m:
+                        max_pos = max(max_pos, int(m.group(1)) + 1)
+
                 keys = [key for key in b.keys() if 'negative' in key]
                 max_neg = None  # number of negative samples
                 for key in keys:
@@ -1644,7 +1719,12 @@ class Template(ProcessorMixin):
                         b[f'negative{i}_{suffix}'] = value
                     b.pop(key)
 
-                indexes = ['anchor_', 'positive_']
+                indexes = ['anchor_']
+                if max_pos > 0:
+                    for i in range(0, max_pos):
+                        indexes.append(f'positive{i}_')
+                else:
+                    indexes.append('positive_')
                 if max_neg is not None:
                     for i in range(0, max_neg):
                         indexes.append(f'negative{i}_')

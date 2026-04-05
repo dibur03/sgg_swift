@@ -8,7 +8,10 @@ from transformers import EvalPrediction
 from transformers.utils import strtobool
 
 from swift.loss.embedding import _parse_multi_negative_sentences, _parse_pair_sentence
+from swift.utils import get_logger
 from .base import EvalMetrics
+
+logger = get_logger()
 
 
 class PairedMetrics(EvalMetrics):
@@ -58,7 +61,18 @@ class InfonceMetrics(EvalMetrics):
         use_batch = strtobool(os.environ.get('INFONCE_USE_BATCH', 'True'))
         if hard_negatives is not None:
             hard_negatives = int(hard_negatives)
-        split_tensors = _parse_multi_negative_sentences(torch.tensor(embeddings), torch.tensor(labels), hard_negatives)
+        emb_t = torch.as_tensor(embeddings)
+        lab_t = torch.as_tensor(labels)
+        if emb_t.dim() == 3 and emb_t.shape[0] == 1:
+            emb_t = emb_t.squeeze(0)
+        try:
+            split_tensors, hn_per_group = _parse_multi_negative_sentences(emb_t, lab_t, hard_negatives)
+        except ValueError as e:
+            # Eval 阶段 logits 常为「每样本一行」或与训练时 packing 不一致，无法按 InfoNCE 多段切分。
+            logger.warning_once(
+                f'InfonceMetrics: skipping eval metrics ({e}). Training loss 不受影响；'
+                f'若需要 eval margin，请让验证集与训练使用相同 embedding collator / 或暂时关闭 eval。')
+            return {'margin': float('nan'), 'mean_neg': float('nan'), 'mean_pos': float('nan')}
         split_tensors = [t.numpy() for t in split_tensors]
         can_batched = hard_negatives is not None
         if hard_negatives is None and len(set([s.shape[0] for s in split_tensors])) == 1:
@@ -66,25 +80,35 @@ class InfonceMetrics(EvalMetrics):
         all_similarity_matrix = []
         all_labels = []
         pos_neg_margins = []
+        uniform_hn = (
+            bool(hn_per_group) and hn_per_group[0] is not None and all(h == hn_per_group[0] for h in hn_per_group))
+        uniform_for_stack = len(split_tensors) > 0 and all(s.shape == split_tensors[0].shape for s in split_tensors)
+        stack_ok = can_batched and uniform_for_stack and (hard_negatives is None or uniform_hn)
         if not use_batch:
-            if can_batched:
+            if stack_ok and hard_negatives is not None:
                 sentences = np.stack(split_tensors, axis=0)
                 similarity_matrix = np.matmul(sentences[:, 0:1], sentences[:, 1:].transpose((0, 2, 1))).squeeze(1)
                 all_similarity_matrix.append(similarity_matrix)
                 labels = np.zeros_like(similarity_matrix)
-                labels[:, 0] = 1
+                hn0 = hn_per_group[0]
+                P = sentences.shape[1] - 1 - hn0
+                labels[:, :P] = 1
                 all_labels.append(labels)
             else:
-                for tensor in split_tensors:
+                for tensor, hn in zip(split_tensors, hn_per_group):
                     similarity_matrix = np.matmul(tensor[0], tensor[1:].T)
                     all_similarity_matrix.append(similarity_matrix)
                     labels = np.zeros_like(similarity_matrix)
-                    labels[0] = 1
+                    if hard_negatives is None:
+                        P = 1
+                    else:
+                        P = tensor.shape[0] - 1 - hn
+                    labels[:P] = 1
                     all_labels.append(labels)
                     max_neg_scores = np.max(similarity_matrix[labels == 0], axis=-1)
                     pos_neg_margins.append(np.mean(similarity_matrix[labels == 1] - max_neg_scores).item())
         else:
-            if can_batched:
+            if can_batched and uniform_for_stack and hard_negatives is not None and uniform_hn:
                 sentences = np.stack(split_tensors, axis=0)
                 similarity_matrix = np.matmul(sentences[:, 0], sentences[:, 1:].reshape(-1, sentences.shape[2]).T)
                 all_similarity_matrix.append(similarity_matrix)

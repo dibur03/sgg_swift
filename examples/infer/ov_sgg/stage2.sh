@@ -1,0 +1,1 @@
+python /public/home/xiaojw2025/ms-swift/examples/infer/ov_sgg/generate_relation_stage2_api.py  --all_pairs

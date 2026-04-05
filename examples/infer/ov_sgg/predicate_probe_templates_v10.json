@@ -1,0 +1,422 @@
+{
+  "version": 10,
+  "description": "Stage3 谓词探针 v10：v9 基础上增强 near 探针（邻近、可分离间距，与 at/in front of/on 等区分）。",
+  "default_templates": [
+    "The subject is {predicate} the object.",
+    "Relationship: the subject is {predicate} the object.",
+    "In this image, the subject is {predicate} the object.",
+    "Scene graph edge: subject — {predicate} — object."
+  ],
+  "templates": {
+    "above": [
+      "The subject is above the object.",
+      "Relationship: the subject is above the object.",
+      "In this image, the subject is above the object.",
+      "Scene graph edge: subject — above — object."
+    ],
+    "across": [
+      "The subject is across the object.",
+      "Relationship: the subject is across the object.",
+      "In this image, the subject is across the object.",
+      "Scene graph edge: subject — across — object."
+    ],
+    "against": [
+      "The subject is against the object.",
+      "Relationship: the subject is against the object.",
+      "In this image, the subject is against the object.",
+      "Scene graph edge: subject — against — object."
+    ],
+    "along": [
+      "The subject is along the object.",
+      "Relationship: the subject is along the object.",
+      "In this image, the subject is along the object.",
+      "Scene graph edge: subject — along — object."
+    ],
+    "and": [
+      "The subject is and the object.",
+      "Relationship: the subject is and the object.",
+      "In this image, the subject is and the object.",
+      "Scene graph edge: subject — and — object."
+    ],
+    "at": [
+      "The subject is at the object: located at or right by that place or landmark (at the table, window, door, counter, desk).",
+      "Spatial at — the subject’s position is anchored at the object as a point or spot, not inside it (contrast in) and not merely above (contrast on).",
+      "Someone or something stationed at the object: waiting at, standing at, sitting at that location.",
+      "Relationship at in scene graphs: proximity fixed to the object as a reference place.",
+      "In this image, the subject is at the object — colocated with that site or fixture.",
+      "Use at when the object names the place or locus where the subject is situated."
+    ],
+    "attached to": [
+      "The subject is attached to the object.",
+      "Relationship: the subject is attached to the object.",
+      "In this image, the subject is attached to the object.",
+      "Scene graph edge: subject — attached to — object."
+    ],
+    "behind": [
+      "The subject is behind the object.",
+      "Relationship: the subject is behind the object.",
+      "In this image, the subject is behind the object.",
+      "Scene graph edge: subject — behind — object."
+    ],
+    "belonging to": [
+      "The subject is belonging to the object.",
+      "Relationship: the subject is belonging to the object.",
+      "In this image, the subject is belonging to the object.",
+      "Scene graph edge: subject — belonging to — object."
+    ],
+    "between": [
+      "The subject is spatially between the object and another thing — in the middle, sandwiched, or in the gap.",
+      "Between: the subject lies in the interval flanked by the object and another reference (e.g. between cars, pillars, people).",
+      "Geometric between — not only near: the subject occupies the space separating or bounded by the object and something else.",
+      "Scene graph edge subject — between — object when the subject is centered or intermediate relative to the object.",
+      "Prefer between when the layout is clearly two-sided or dual-anchor with the subject in between.",
+      "In this image, the subject is between the object (middle placement, dual context)."
+    ],
+    "carrying": [
+      "The subject is carrying the object.",
+      "Relationship: the subject is carrying the object.",
+      "In this image, the subject is carrying the object.",
+      "Scene graph edge: subject — carrying — object."
+    ],
+    "covered in": [
+      "The subject is covered in the object.",
+      "Relationship: the subject is covered in the object.",
+      "In this image, the subject is covered in the object.",
+      "Scene graph edge: subject — covered in — object."
+    ],
+    "covering": [
+      "The subject is covering the object.",
+      "Relationship: the subject is covering the object.",
+      "In this image, the subject is covering the object.",
+      "Scene graph edge: subject — covering — object."
+    ],
+    "eating": [
+      "The subject is eating the object.",
+      "Relationship: the subject is eating the object.",
+      "In this image, the subject is eating the object.",
+      "Scene graph edge: subject — eating — object."
+    ],
+    "flying in": [
+      "The subject is flying in the object.",
+      "Relationship: the subject is flying in the object.",
+      "In this image, the subject is flying in the object.",
+      "Scene graph edge: subject — flying in — object."
+    ],
+    "for": [
+      "The subject is for the object: intended, meant, or provided for that person, animal, or role.",
+      "Purpose relation for — gift for someone, food for pet, seat or tool meant for the object.",
+      "The subject serves or benefits the object; functional or beneficiary link (predicate for).",
+      "Designed, reserved, or appropriate for the object — not mere spatial with or ownership has.",
+      "In this image, the subject is for the object (teleological or recipient-oriented).",
+      "Relationship for: the object is the intended user, recipient, or target of the subject."
+    ],
+    "from": [
+      "The subject comes from or originates from the object — source, provenance, or starting point.",
+      "From: the subject is sourced, derived, or emitted from the object (person from place, item from container, light from lamp).",
+      "Origin link — movement or attribution begins at the object toward the subject.",
+      "Provenance relation: the object is where the subject started or was taken from.",
+      "Not the same as of (part-whole) or at (stationed at): from emphasizes source or departure.",
+      "In this image, the subject is from the object (causal or spatial origin)."
+    ],
+    "growing on": [
+      "The subject is growing on the object.",
+      "Relationship: the subject is growing on the object.",
+      "In this image, the subject is growing on the object.",
+      "Scene graph edge: subject — growing on — object."
+    ],
+    "hanging from": [
+      "The subject is hanging from the object.",
+      "Relationship: the subject is hanging from the object.",
+      "In this image, the subject is hanging from the object.",
+      "Scene graph edge: subject — hanging from — object."
+    ],
+    "has": [
+      "The subject has the object",
+      "The subject has the object — possession, bearing, or the object as something the subject owns or carries.",
+      "Has: the object belongs to or is attached to the subject as attribute (person has bag, car has wheel, building has door).",
+      "The subject possesses or includes the object; ownership, wearing-like attachment, or structural part borne by the subject.",
+      "Relationship has: the object is an item or part associated with the subject as its own.",
+      "Contrast with with (accompanying peer) and of (subject as part of object): here the subject is the bearer and the object is what it has.",
+      "In this image, the subject has the object (has as predicate in the scene graph).",
+      "Scene graph edge: subject — has — object when the object is possessed or held by the subject."
+    ],
+    "holding": [
+      "The subject is holding the object.",
+      "Relationship: the subject is holding the object.",
+      "In this image, the subject is holding the object.",
+      "Scene graph edge: subject — holding — object."
+    ],
+    "in": [
+      "The subject is in the object — inside, enclosed, or within the object’s interior (room, vehicle, water, box, shadow, area).",
+      "Containment in: the subject occupies the interior bounded by the object, not on its surface (contrast on) nor only beside it (contrast near, at).",
+      "Spatial in — person in car, boat in water, cat in basket, food in bowl.",
+      "The subject is within the volume or region defined by the object.",
+      "Predicate in for scene graphs: interior occupancy or immersion inside the object.",
+      "In this image, the subject is in the object (fully or partly inside).",
+      "Use in when boundaries of the object surround or contain the subject."
+    ],
+    "in front of": [
+      "The subject is in front of the object.",
+      "Relationship: the subject is in front of the object.",
+      "In this image, the subject is in front of the object.",
+      "Scene graph edge: subject — in front of — object."
+    ],
+    "laying on": [
+      "The subject is laying on the object.",
+      "Relationship: the subject is laying on the object.",
+      "In this image, the subject is laying on the object.",
+      "Scene graph edge: subject — laying on — object."
+    ],
+    "looking at": [
+      "The subject is looking at the object.",
+      "Relationship: the subject is looking at the object.",
+      "In this image, the subject is looking at the object.",
+      "Scene graph edge: subject — looking at — object."
+    ],
+    "lying on": [
+      "The subject is lying on the object.",
+      "Relationship: the subject is lying on the object.",
+      "In this image, the subject is lying on the object.",
+      "Scene graph edge: subject — lying on — object."
+    ],
+    "made of": [
+      "The subject is made of the object.",
+      "Relationship: the subject is made of the object.",
+      "In this image, the subject is made of the object.",
+      "Scene graph edge: subject — made of — object."
+    ],
+    "mounted on": [
+      "the subject is mechanically fixed to the object as hardware — especially a wheel, tire, or rim bolted or hub-attached to a car, truck, van, bus, motorcycle, or bicycle frame/axle.",
+      "Wheel-on-vehicle: tires or wheels mounted on the vehicle body or axle; the object is the car/bike/motorcycle and the subject is the rolling assembly attached at the hub.",
+      "Strict mounted on — bolted, clamped, or axle-mounted parts (e.g. spare tire on rear door counts as mounted-style attachment), not a person sitting on or standing on the object.",
+      "In this image, predicate mounted on when the subject is a wheel or tire assembly fixed to the object vehicle."    ],
+    "near": [
+      "The subject is near the object: close in space but not touching, not on top of, and not inside — loose proximity with visible gap or adjacency.",
+      "Spatial near — the subject lies beside, next to, or in the neighborhood of the object; closer than far apart, without requiring contact (contrast on, attached to).",
+      "Proximity relation: two distinct entities in the same locale; near means adjacency or short distance, not containment (contrast in) nor fixed station at a landmark (contrast at).",
+      "Not in front of / behind unless those are wrong: near is generic closeness along any direction; person near tree, car near building, table near wall.",
+      "The subject and the object are nearby each other in the frame; predicate near for VG-style loose spatial closeness.",
+      "Contrast on (support/contact), in (interior), and at (anchored to a place): near keeps both participants separate and simply close.",
+      "In this image, the subject is near the object — nearby placement without the subject being supported by or enclosed by the object.",
+      "Scene graph edge: subject — near — object when the relation is proximity, not mounting, wearing, or part-whole."
+    ],
+    "of": [
+      "The subject is of the object — the subject is a part, piece, region, or aspect belonging to the whole object.",
+      "Part-whole of: wheel of car, handle of cup, roof of house, top of table, corner of building — the object is the whole, the subject is its component.",
+      "Composition relation of in VG: structural belonging, not free-standing proximity; subject is a fragment or attribute of the object.",
+      "The subject belongs to the object as segment or property (predicate of, inverse intuition to has when the smaller part is subject).",
+      "Contrast has (bearer has part) with of (part of whole): here label of when the part-like entity is subject and the whole is object.",
+      "In this image, the subject is of the object (mereological or attributive link).",
+      "Scene graph subject — of — object for part-of-whole or X of Y phrasing in annotations."
+    ],
+    "on": [
+      "The subject is on the object (general support, contact, or placement on a surface).",
+      "The subject rests on, lies on, sits on, or stands on the object — use predicate on for typical surfaces and objects.",
+      "Surface relation on: table, floor, bed, hill, roof, another person, food on plate, etc.; not specifically vehicle parking.",
+      "The object supports or underlies the subject; the subject is on top of or in contact with the object (on).",
+      "Scene graph edge for generic placement: subject — on — object.",
+      "In this image, the subject is on the object (broad placement, not the narrow parking sense)."
+    ],
+    "on back of": [
+      "The subject is on back of the object.",
+      "Relationship: the subject is on back of the object.",
+      "In this image, the subject is on back of the object.",
+      "Scene graph edge: subject — on back of — object."
+    ],
+    "over": [
+      "The subject is over the object.",
+      "Relationship: the subject is over the object.",
+      "In this image, the subject is over the object.",
+      "Scene graph edge: subject — over — object."
+    ],
+    "painted on": [
+      "The subject is painted on the object.",
+      "Relationship: the subject is painted on the object.",
+      "In this image, the subject is painted on the object.",
+      "Scene graph edge: subject — painted on — object."
+    ],
+    "parked on": [
+      "the subject is a vehicle and is parked for parking on a road, street, parking lot, or driveway surface.",
+      "car or motor vehicle stationary in a parking or driving lane context — not generic on-top of objects."
+    ],
+    "part of": [
+      "The subject is part of the object.",
+      "Relationship: the subject is part of the object.",
+      "In this image, the subject is part of the object.",
+      "Scene graph edge: subject — part of — object."
+    ],
+    "playing": [
+      "The subject is playing the object.",
+      "Relationship: the subject is playing the object.",
+      "In this image, the subject is playing the object.",
+      "Scene graph edge: subject — playing — object."
+    ],
+    "riding": [
+      "The subject is riding the object.",
+      "Relationship: the subject is riding the object.",
+      "In this image, the subject is riding the object.",
+      "Scene graph edge: subject — riding — object."
+    ],
+    "says": [
+      "The subject is says the object.",
+      "Relationship: the subject is says the object.",
+      "In this image, the subject is says the object.",
+      "Scene graph edge: subject — says — object."
+    ],
+    "sitting on": [
+      "The subject is sitting on the object.",
+      "Relationship: the subject is sitting on the object.",
+      "In this image, the subject is sitting on the object.",
+      "Scene graph edge: subject — sitting on — object."
+    ],
+    "standing on": [
+      "The subject is standing on the object.",
+      "Relationship: the subject is standing on the object.",
+      "In this image, the subject is standing on the object.",
+      "Scene graph edge: subject — standing on — object."
+    ],
+    "to": [
+      "The subject is to the object.",
+      "Relationship: the subject is to the object.",
+      "In this image, the subject is to the object.",
+      "Scene graph edge: subject — to — object."
+    ],
+    "under": [
+      "The subject is under the object.",
+      "Relationship: the subject is under the object.",
+      "In this image, the subject is under the object.",
+      "Scene graph edge: subject — under — object."
+    ],
+    "using": [
+      "The subject is using the object.",
+      "Relationship: the subject is using the object.",
+      "In this image, the subject is using the object.",
+      "Scene graph edge: subject — using — object."
+    ],
+    "walking in": [
+      "The subject is walking in the object.",
+      "Relationship: the subject is walking in the object.",
+      "In this image, the subject is walking in the object.",
+      "Scene graph edge: subject — walking in — object."
+    ],
+    "walking on": [
+      "The subject is walking on the object.",
+      "Relationship: the subject is walking on the object.",
+      "In this image, the subject is walking on the object.",
+      "Scene graph edge: subject — walking on — object."
+    ],
+    "watching": [
+      "The subject is watching the object.",
+      "Relationship: the subject is watching the object.",
+      "In this image, the subject is watching the object.",
+      "Scene graph edge: subject — watching — object."
+    ],
+    "wearing": [
+      "The subject is wearing the object as clothing, footwear, hat, glasses, or a worn accessory.",
+      "Apparel relation: the person has the item on their body; prefer the predicate wearing.",
+      "Clothing visible on the person — describe with wearing (shirt, jacket, dress, bag worn on shoulder).",
+      "The object is garment or accessory worn by the subject; caption style: wearing.",
+      "When the object is put on the body as dress, prefer wearing over wears.",
+      "Visual: article appears on the subject's body as worn attire (wearing).",
+      "VG150 default for clothes on a person: use wearing, not wears.",
+      "Shirt, pants, coat, skirt, shoes, hat, tie, or bag worn on the body → predicate wearing.",
+      "If the relation is apparel or accessories on the subject's body, predict wearing.",
+      "Relationship: the subject is wearing the object (standard apparel label).",
+      "In this image, the subject is wearing the object (clothing or worn item)."
+    ],
+    "wears": [
+      "The subject is wears the object."
+    ],
+    "with": [
+      "The subject is with the object — together, accompanying, or co-present as peers in the scene.",
+      "With: joint presence — person with friend, child with parent, dog with person; pairing without containment (contrast in) or part-whole (contrast of).",
+      "Accompaniment relation; the object is alongside the subject as companion or associated figure, not something the subject possesses as has.",
+      "Spatial co-occurrence: appearing together in the same interaction or group, predicate with.",
+      "Not wearing (apparel) and not ownership has: with stresses togetherness or association.",
+      "In this image, the subject is with the object (side by side or socially paired).",
+      "Scene graph edge: subject — with — object for companion or joint appearance."
+    ]
+  },
+  "relation_families": {
+    "spatial_layout": [
+      "above",
+      "across",
+      "against",
+      "along",
+      "behind",
+      "between",
+      "in front of",
+      "near",
+      "over",
+      "under",
+      "from",
+      "to"
+    ],
+    "contact_placement": [
+      "attached to",
+      "hanging from",
+      "lying on",
+      "laying on",
+      "mounted on",
+      "on back of",
+      "painted on",
+      "sitting on",
+      "standing on",
+      "on",
+      "growing on",
+      "walking on",
+      "walking in",
+      "flying in",
+      "in",
+      "at",
+      "parked on"
+    ],
+    "possession_composition": [
+      "belonging to",
+      "has",
+      "of",
+      "part of",
+      "with",
+      "wears",
+      "wearing",
+      "made of",
+      "covered in",
+      "covering",
+      "and",
+      "for"
+    ],
+    "agentive_action": [
+      "carrying",
+      "eating",
+      "holding",
+      "looking at",
+      "playing",
+      "riding",
+      "says",
+      "using",
+      "watching"
+    ]
+  },
+  "family_templates": {
+    "spatial_layout": [
+      "[Level: spatial] The subject is {predicate} the object.",
+      "Geometric layout: subject {predicate} object."
+    ],
+    "contact_placement": [
+      "[Level: contact/placement] The subject is {predicate} the object.",
+      "Support or pose: subject {predicate} object."
+    ],
+    "possession_composition": [
+      "[Level: possession/composition] The subject is {predicate} the object.",
+      "Part-whole or attribute: subject {predicate} object."
+    ],
+    "agentive_action": [
+      "[Level: action/perception] The subject is {predicate} the object.",
+      "Interaction: subject {predicate} object."
+    ]
+  },
+  "level_annotation": {
+    "scheme": "relation_families + family_templates",
+    "note": "v10: 无 per-predicate 跳过族级句；全体谓词统一合并 family_templates。关闭族级句用 --no_predicate_level_families"
+  }
+}
