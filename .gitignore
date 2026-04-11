@@ -156,3 +156,9 @@ ast_index_file.py
 
 # Local infer test data (large JSON; do not commit)
 examples/infer/test_data/
+
+# OV-SGG: 忽略该目录下零散 JSON 结果，但保留版本化的谓词探针模板
+examples/infer/ov_sgg/*.json
+!examples/infer/ov_sgg/predicate_probe_templates.json
+!examples/infer/ov_sgg/predicate_probe_templates_v10.json
+!examples/infer/ov_sgg/predicate_probe_templates_v13.json
