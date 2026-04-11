@@ -54,7 +54,7 @@ DATASET_DIR = "/public/home/xiaojw2025/Workspace/RAHP/DATASET/VG150"
 STAGE3_DATA_DIR = "/public/home/xiaojw2025/Data/stage3"
 # /public/home/xiaojw2025/Data/stage3/qwen3vl_qwen3vlemb_4b_5000_alltop1_v2_family.json
 # Stage3 推理结果 JSON（需含 per_image_all_candidates）
-DEFAULT_STAGE3_FILE = f"/public/home/xiaojw2025/Data/stage3/grpo_4b_5000_alltop1_v2_level_v11.json"
+DEFAULT_STAGE3_FILE = f"/public/home/xiaojw2025/Data/stage3/grpo_4b_5000_alltop1_v2_level_v13.json"
 # 与 Stage3 --input_file 一致的 VG 测试集，用于 GT 三元组
 DEFAULT_GT_FILE = f"{DATASET_DIR}/test_5000_images.json"
 # 评测指标写出路径（默认每次运行覆盖写入）

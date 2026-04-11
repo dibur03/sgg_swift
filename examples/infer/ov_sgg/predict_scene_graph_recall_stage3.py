@@ -7,7 +7,9 @@ Stage3 使用 Stage2 生成的 CoT 描述作为输入进行推理。
 处理逻辑：
 - 对所有物体进行两两配对预测（包括有GT和无GT的配对）
 - 参照 /public/home/xiaojw2025/Workspace/VLM2Vec/embedding/infer/stage3.py 的处理方式
-- 评估时只统计有GT的关系（符合PredCls设置要求）
+- 评估时只统计有GT的关系
+- 默认 PredCls：query / 输出中的物体名与 so_prior 使用 GT class_name
+- 加 --sgcls：上述环节改用 --object_pred_json（Stage0 ACC 等）的 pred_class；CoT 仍按 (image_id,subject_id,object_id) 与 GT 类名键兼容 Stage2
 
 简化版：
 - 删除 Visual-Gated CoT Fusion 模块
@@ -28,8 +30,11 @@ python predict_scene_graph_recall_stage3.py \
   --model_path 指向训练时的基座（与 adapter_config 里 base_model_name_or_path 一致）
   --adapter_path /path/to/checkpoint-3300
 
-单卡多进程数据并行（每 GPU 上起多个模型实例切分图片；显存约按实例数倍增）：
-  --num_workers_per_gpu 2
+单卡单实例 + pair 批量推理（推荐）：
+  --infer_batch_size 32
+  --max_batch_size 32   # TransformersEngine 单次 forward 上限，建议 >= infer_batch_size
+
+每 GPU 仅 1 个 worker（多 worker 会重复加载整模；本脚本已强制每卡 1 进程，请用批量参数提速）。
 
 谓词多模板（默认启用，外置 JSON）：
   --predicate_templates_json examples/infer/ov_sgg/predicate_probe_templates.json
@@ -37,6 +42,19 @@ python predict_scene_graph_recall_stage3.py \
 
 Level annotation（v4 JSON：relation_families + family_templates，默认追加族级探针句，不改变 50 类谓词）：
   --no_predicate_level_families     # 关闭族级模板，仅保留逐谓词 templates + default_templates
+
+远程 embedding 服务（swift deploy + vLLM 后端，流程对齐 stage2 的 vllm_setup / api_thread）：
+  vllm_setup_stage3_embedding.sh
+  predict_scene_graph_recall_stage3_api_thread.py
+
+(s_cls,o_cls) 谓词先验（训练集统计，PredCls 合法）：
+  python build_so_predicate_prior.py --input VG150/train.json --output so_pair_prior.json
+  （支持扁平三元组 train.json 或带 objects/relations 的 test_5000_images.json，脚本自动识别）
+  python predict_scene_graph_recall_stage3.py --so_prior_json so_pair_prior.json --so_prior_beta 0.3
+
+SGCLS（物体类用 Stage0 预测，默认 JSON 见 DEFAULT_OBJECT_PRED_JSON）：
+  python predict_scene_graph_recall_stage3.py --sgcls \\
+    --object_pred_json /path/to/stage0_5000_acc_object_class_results.json
 """
 
 import json
@@ -51,7 +69,8 @@ import math
 import argparse
 import re
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+import torch.nn.functional as F
 
 # 添加ms-swift根目录到Python路径，确保能正确导入swift模块
 # 脚本位于 examples/infer/ov_sgg/ 目录下，需要向上三级找到ms-swift根目录
@@ -130,7 +149,7 @@ _attn_type = configure_attention_backend()
 # 默认配置
 STAGE2_OUTPUT_FILE = "/public/home/xiaojw2025/Data/stage2/qwen3_vl_4b/qwen3emb_5000_alltop1_v2.json"
 INPUT_FILE = "/public/home/xiaojw2025/Workspace/RAHP/DATASET/VG150/test_5000_images.json"
-OUTPUT_FILE = "/public/home/xiaojw2025/Data/stage3/grpo_4b_5000_alltop1_v2_level_v11.json"
+OUTPUT_FILE = "/public/home/xiaojw2025/Data/stage3/grpo_5000_alltop1_v2_level_v13_sgcls.json"
 
 # 默认使用的GPU数量
 NUM_GPUS = None
@@ -149,7 +168,59 @@ PREDICATES = [
 
 # 外置多模板探针（方案 A）：与 PREDICATES 顺序无关，按谓词名字匹配
 _OV_SGG_SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
-DEFAULT_PREDICATE_TEMPLATES_JSON = os.path.join(_OV_SGG_SCRIPT_DIR, "predicate_probe_templates.json")
+DEFAULT_PREDICATE_TEMPLATES_JSON = os.path.join(_OV_SGG_SCRIPT_DIR, "predicate_probe_templates_v13.json")
+
+# SGCLS：与 evaluate_stage3_sgcls_benchmark.load_object_pred_map_from_stage0_json 同构的 predictions 列表
+DEFAULT_OBJECT_PRED_JSON = (
+    "/public/home/xiaojw2025/Data/sgcls_results/stage0_5000_acc_object_class_results.json"
+)
+
+
+def load_object_pred_map_stage0(path: str) -> Dict[str, str]:
+    """
+    加载 Stage0 / ACC 导出的物体分类 JSON，返回 key ``"{image_id}_{object_id}"`` -> pred_class 名。
+    """
+    with open(path, "r", encoding="utf-8") as f:
+        root = json.load(f)
+    preds = root.get("predictions")
+    if not isinstance(preds, list):
+        raise ValueError(f"object_pred_json 需含列表字段 predictions: {path!r}")
+    out: Dict[str, str] = {}
+    for row in preds:
+        if not isinstance(row, dict):
+            continue
+        iid = row.get("image_id")
+        pid = row.get("pred_class")
+        oid_raw = row.get("obj_id")
+        if iid is None or pid is None or oid_raw is None:
+            continue
+        s = str(oid_raw)
+        if "_" not in s:
+            continue
+        _, tail = s.rsplit("_", 1)
+        try:
+            oid = int(tail)
+        except ValueError:
+            continue
+        out[f"{int(iid)}_{oid}"] = str(pid).strip()
+    if not out:
+        raise ValueError(f"object_pred_json 未解析到任何预测: {path!r}")
+    return out
+
+
+def make_sgcls_object_view(
+    obj: Dict[str, Any],
+    image_id: Any,
+    pred_map: Dict[str, str],
+) -> Dict[str, Any]:
+    """浅拷贝物体，将 class_name 换为 pred_map 中的预测类（SGCLS query / 输出 / so_prior）。"""
+    key = f"{int(image_id)}_{obj['id']}"
+    pc = pred_map.get(key)
+    if pc is None or not str(pc).strip():
+        pc = str(obj.get("class_name", "")).strip()
+    view = dict(obj)
+    view["class_name"] = str(pc).strip()
+    return view
 
 
 def format_bbox_as_special_token(bbox, normalize=True, original_width=1024, original_height=1024):
@@ -323,6 +394,40 @@ def extract_cot_segments(generated_text):
     return segments
 
 
+# ---------------------------------------------------------------------------
+# Query 段落提取（与训练侧 convert_flat_jsonl_to_swift_infonce 完全对齐）
+# ---------------------------------------------------------------------------
+_COT_RE = {
+    "ve": re.compile(r"<VISUAL_EVIDENCE>(.*?)</VISUAL_EVIDENCE>", re.DOTALL | re.IGNORECASE),
+    "fs": re.compile(r"<FINAL_SUMMARY>(.*?)(?:</FINAL_SUMMARY>|$)", re.DOTALL | re.IGNORECASE),
+}
+
+QUERY_SEGMENT_CHOICES = ("full", "visual_evidence", "ve_summary", "final_summary")
+
+
+def extract_query_segment(full_query: str, segment: str) -> str:
+    """从 CoT 全文中提取指定段落，与训练数据转换脚本保持一致。
+
+    segment:
+      full             — 原始全文
+      visual_evidence  — 仅 VISUAL_EVIDENCE（不含谓词名，聚焦视觉事实）
+      ve_summary       — VISUAL_EVIDENCE + FINAL_SUMMARY
+      final_summary    — 仅 FINAL_SUMMARY
+    """
+    if segment == "full":
+        return full_query.strip()
+    parts: List[str] = []
+    if segment in ("visual_evidence", "ve_summary"):
+        m = _COT_RE["ve"].search(full_query)
+        if m and m.group(1).strip():
+            parts.append(m.group(1).strip())
+    if segment in ("ve_summary", "final_summary"):
+        m = _COT_RE["fs"].search(full_query)
+        if m and m.group(1).strip():
+            parts.append(m.group(1).strip())
+    return "\n".join(parts) if parts else full_query.strip()
+
+
 def load_predicate_template_lists(
     json_path: str,
     predicates: List[str],
@@ -482,9 +587,198 @@ def precompute_predicate_vectors(
 _first_inference_printed = False
 
 
+def lookup_cot_description(
+    cot_map: Dict,
+    image_id: Any,
+    subject_id: Any,
+    object_id: Any,
+    subject_name: str,
+    object_name: str,
+) -> Optional[str]:
+    """与主循环一致的 CoT key 查找顺序。"""
+    key_formats: List[Tuple] = [
+        (str(image_id), subject_id, object_id),
+        (image_id, subject_id, object_id),
+    ]
+    if isinstance(image_id, str) and image_id.isdigit():
+        key_formats.append((int(image_id), subject_id, object_id))
+    key_formats.extend(
+        [
+            (str(image_id), subject_name, object_name),
+            (image_id, subject_name, object_name),
+        ]
+    )
+    if isinstance(image_id, str) and image_id.isdigit():
+        key_formats.append((int(image_id), subject_name, object_name))
+    for key_format in key_formats:
+        if key_format and key_format in cot_map:
+            return cot_map[key_format]
+    return None
+
+
+def build_pair_query_text(
+    subject_obj: Dict[str, Any],
+    object_obj: Dict[str, Any],
+    cot_description: str,
+    original_width: int,
+    original_height: int,
+    use_original_query: bool,
+    query_segment: str = "full",
+) -> str:
+    query_text = extract_query_segment(cot_description, query_segment)
+    if not use_original_query:
+        return query_text
+    subj_ref = format_object_with_ref(subject_obj["class_name"])
+    obj_ref = format_object_with_ref(object_obj["class_name"])
+    subj_bbox_token = format_bbox_as_special_token(
+        subject_obj["bbox"],
+        normalize=True,
+        original_width=original_width,
+        original_height=original_height,
+    )
+    obj_bbox_token = format_bbox_as_special_token(
+        object_obj["bbox"],
+        normalize=True,
+        original_width=original_width,
+        original_height=original_height,
+    )
+    coordinate_prefix = (
+        f"In the given image, the subject {subj_ref} is located at {subj_bbox_token},"
+        f"the object{obj_ref} is located at {obj_bbox_token}."
+    )
+    return f"{coordinate_prefix}{query_text}"
+
+
+def _predicate_vectors_to_device(
+    predicate_vectors: Any,
+    device: torch.device,
+    dtype: torch.dtype,
+) -> Any:
+    """将 CPU 上的谓词向量搬到 GPU，供批量点积复用。"""
+    if predicate_vectors is None:
+        return None
+    if isinstance(predicate_vectors, dict) and "emb" in predicate_vectors:
+        out = dict(predicate_vectors)
+        out["emb"] = predicate_vectors["emb"].to(device=device, dtype=dtype)
+        out["mask"] = predicate_vectors["mask"].to(device=device, dtype=dtype)
+        return out
+    if torch.is_tensor(predicate_vectors):
+        return predicate_vectors.to(device=device, dtype=dtype)
+    return predicate_vectors
+
+
+def _apply_zscore(best_sim: torch.Tensor) -> torch.Tensor:
+    """对 [B, P] 的 pair-level 最高相似度做行级 Z-score 归一化。
+    每个 pair 内部：z_i = (s_i - mean) / max(std, eps)，
+    使 pair 间分数从"绝对相似度"变为"谓词在该 pair 内的相对突出度"。
+    """
+    mu = best_sim.mean(dim=-1, keepdim=True)
+    std = best_sim.std(dim=-1, keepdim=True).clamp(min=1e-6)
+    return (best_sim - mu) / std
+
+
+class SOPairPrior:
+    """P(predicate | subject_class, object_class) 的 log 先验，键为 subject\\tobject（tab）。"""
+
+    def __init__(self, pair_logp: Dict[str, List[float]]):
+        self.pair_logp = pair_logp
+
+    def batch_log_boost(
+        self,
+        batch_metas: List[Dict[str, Any]],
+        beta: float,
+        device: torch.device,
+        dtype: torch.dtype,
+    ) -> Optional[torch.Tensor]:
+        """返回 [B, P]，每行为 beta * log P(pred_i|s_cls,o_cls)；未知 (s,o) 为全 0。"""
+        if beta <= 0:
+            return None
+        B = len(batch_metas)
+        P = len(PREDICATES)
+        out = torch.zeros(B, P, device=device, dtype=dtype)
+        for b, m in enumerate(batch_metas):
+            s = str(m["subject_obj"].get("class_name", "")).strip()
+            o = str(m["object_obj"].get("class_name", "")).strip()
+            key = f"{s}\t{o}"
+            vec = self.pair_logp.get(key)
+            if vec is not None and len(vec) == P:
+                out[b] = torch.tensor(vec, device=device, dtype=dtype) * float(beta)
+        return out
+
+
+def load_so_pair_prior_json(path: str) -> SOPairPrior:
+    """加载 build_so_predicate_prior.py 生成的 JSON。"""
+    with open(path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    jp: List[str] = list(data.get("predicates") or [])
+    raw_pairs = data.get("pair_logp") or {}
+    if jp == list(PREDICATES):
+        pair_logp = {str(k): [float(x) for x in v] for k, v in raw_pairs.items()}
+    else:
+        if set(jp) != set(PREDICATES):
+            raise ValueError(
+                f"so_prior JSON 中 predicates 与脚本 PREDICATES 集合不一致 "
+                f"(仅示例: extra={sorted(set(jp) - set(PREDICATES))[:3]})"
+            )
+        col_idx = [jp.index(p) for p in PREDICATES]
+        pair_logp = {}
+        for k, vec in raw_pairs.items():
+            if len(vec) != len(jp):
+                continue
+            pair_logp[str(k)] = [float(vec[j]) for j in col_idx]
+    return SOPairPrior(pair_logp)
+
+
+def batched_predicate_scores_from_embeddings(
+    q: torch.Tensor,
+    pv_dev: Any,
+    score_calibration: str = "raw",
+    prior_log_boost: Optional[torch.Tensor] = None,
+) -> List[List[Dict[str, Any]]]:
+    """
+    q: [B, D] 已与 pv_dev 同 device/dtype。
+    score_calibration: "raw"=原始 cosine, "zscore"=pair 内 Z-score 归一化。
+    prior_log_boost: 可选 [B,P]，在 zscore 之前加到 best_sim（通常为 beta*log P(pred|s_cls,o_cls)）。
+    返回长度 B 的列表，每项为 50 个 {predicate, similarity}。
+    """
+    if pv_dev is None:
+        raise ValueError("batched 推理需要预计算 predicate_vectors")
+    B = q.shape[0]
+    if isinstance(pv_dev, dict) and "emb" in pv_dev:
+        emb = pv_dev["emb"]
+        mask = pv_dev["mask"]
+        dots = torch.einsum("ptd,bd->bpt", emb, q)
+        dots = dots.masked_fill(mask < 0.5, float("-inf"))
+        best_sim, _ = dots.max(dim=-1)
+    else:
+        pred_mat = pv_dev
+        best_sim = torch.matmul(q, pred_mat.T)
+
+    if prior_log_boost is not None:
+        if prior_log_boost.shape != best_sim.shape:
+            raise ValueError(
+                f"prior_log_boost shape {tuple(prior_log_boost.shape)} != {tuple(best_sim.shape)}"
+            )
+        best_sim = best_sim + prior_log_boost.to(device=best_sim.device, dtype=best_sim.dtype)
+
+    if score_calibration == "zscore":
+        best_sim = _apply_zscore(best_sim)
+
+    out: List[List[Dict[str, Any]]] = []
+    for b in range(B):
+        out.append(
+            [
+                {"predicate": PREDICATES[i], "similarity": best_sim[b, i].item()}
+                for i in range(len(PREDICATES))
+            ]
+        )
+    return out
+
+
 def predict_relation(engine, image_path, subject_obj, object_obj, 
                      original_width, original_height, cot_description, predicate_vectors=None,
-                     use_original_query=False, use_image=False):
+                     use_original_query=False, use_image=False, query_segment="full",
+                     so_prior: Optional[SOPairPrior] = None, so_prior_beta: float = 0.0):
     """
     预测关系，使用stage2的CoT描述（简化版：无 CoT Fusion）
     
@@ -499,6 +793,9 @@ def predict_relation(engine, image_path, subject_obj, object_obj,
         predicate_vectors: 预计算谓词向量：dict(emb [P,T,D], mask) 多模板 max；或旧版 [P,D] tensor
         use_original_query: 是否在cot_description前加上原始query
         use_image: 是否使用图像
+        query_segment: CoT 段落选择（full/visual_evidence/ve_summary），需与训练对齐
+        so_prior: 可选 (s_cls,o_cls) 谓词 log 先验
+        so_prior_beta: 先验权重，final += beta * log P(pred|s_cls,o_cls)
     """
     global _first_inference_printed
     
@@ -507,30 +804,15 @@ def predict_relation(engine, image_path, subject_obj, object_obj,
         print(f"⚠️  警告: CoT描述为空，跳过该样本 (image_path: {image_path})")
         return None
     
-    # 构建查询文本
-    query_text = cot_description.strip()
-    
-    # 如果需要添加原始query
-    if use_original_query:
-        # 构建原始query前缀
-        subj_ref = format_object_with_ref(subject_obj['class_name'])
-        obj_ref = format_object_with_ref(object_obj['class_name'])
-        subj_bbox_token = format_bbox_as_special_token(
-            subject_obj['bbox'], 
-            normalize=True, 
-            original_width=original_width, 
-            original_height=original_height
-        )
-        obj_bbox_token = format_bbox_as_special_token(
-            object_obj['bbox'], 
-            normalize=True, 
-            original_width=original_width, 
-            original_height=original_height
-        )
-        coordinate_prefix = f"In the given image, the subject {subj_ref} is located at {subj_bbox_token},the object{obj_ref} is located at {obj_bbox_token}."
-        
-        # 拼接：坐标信息 + CoT描述
-        query_text = f"{coordinate_prefix}{query_text}"
+    query_text = build_pair_query_text(
+        subject_obj,
+        object_obj,
+        cot_description,
+        original_width,
+        original_height,
+        use_original_query,
+        query_segment=query_segment,
+    )
     
     # 决定是否加载图像
     image = None
@@ -620,6 +902,14 @@ def predict_relation(engine, image_path, subject_obj, object_obj,
                 'predicate': predicate,
                 'similarity': similarity.item()
             })
+
+    if so_prior is not None and so_prior_beta > 0:
+        s_cls = str(subject_obj.get("class_name", "")).strip()
+        o_cls = str(object_obj.get("class_name", "")).strip()
+        vec = so_prior.pair_logp.get(f"{s_cls}\t{o_cls}")
+        if vec and len(vec) == len(PREDICATES):
+            for i, ps in enumerate(predicate_scores):
+                ps["similarity"] = float(ps["similarity"]) + so_prior_beta * float(vec[i])
     
     # 打印第一条推理的最终输出（Top-10谓词）
     if not _first_inference_printed:
@@ -836,6 +1126,98 @@ def calculate_average_recall_at_k(per_image_candidates, k=50):
     }
 
 
+def _run_batch_dual_fusion(
+    engine,
+    batch_metas: List[Dict[str, Any]],
+    _batch_reqs_unused,
+    pv_dev: Any,
+    torch_device: torch.device,
+    score_calibration: str,
+    fusion_alpha: float,
+    use_image: bool,
+    image_pil,
+    use_original_query: bool,
+    gt_relations_map: Dict,
+    image_id: Any,
+    image_candidates: List[Dict[str, Any]],
+    append_pair_results: Callable,
+    so_prior: Optional[SOPairPrior],
+    so_prior_beta: float,
+) -> None:
+    """双粒度查询融合：为每个 pair 分别编码 VE 和 FS 段，加权融合后打分。"""
+    global _first_inference_printed
+    ve_requests: List = []
+    fs_requests: List = []
+
+    for meta in batch_metas:
+        cot = meta["cot_description"]
+        ve_text = extract_query_segment(cot, "visual_evidence")
+        fs_text = extract_query_segment(cot, "final_summary")
+        if not ve_text.strip() or not fs_text.strip():
+            ve_text = fs_text = extract_query_segment(cot, "full")
+        ve_requests.append(
+            InferRequest(
+                messages=[{"role": "user", "content": ve_text}],
+                images=[image_pil] if (use_image and image_pil) else None,
+            )
+        )
+        fs_requests.append(
+            InferRequest(
+                messages=[{"role": "user", "content": fs_text}],
+                images=[image_pil] if (use_image and image_pil) else None,
+            )
+        )
+
+    all_reqs = ve_requests + fs_requests
+    resp_all = _infer_embeddings_chunked(engine, all_reqs, chunk_size=max(1, len(all_reqs)))
+    n = len(ve_requests)
+    ve_resps = resp_all[:n]
+    fs_resps = resp_all[n:]
+
+    ve_stack = torch.stack(
+        [torch.tensor(r.data[0].embedding, dtype=torch.float16) for r in ve_resps]
+    ).to(torch_device)
+    fs_stack = torch.stack(
+        [torch.tensor(r.data[0].embedding, dtype=torch.float16) for r in fs_resps]
+    ).to(torch_device)
+
+    q_fused = fusion_alpha * F.normalize(ve_stack, dim=-1) + (1 - fusion_alpha) * F.normalize(fs_stack, dim=-1)
+    q_fused = F.normalize(q_fused, dim=-1)
+
+    plb = None
+    if so_prior is not None and so_prior_beta > 0:
+        plb = so_prior.batch_log_boost(batch_metas, so_prior_beta, torch_device, torch.float16)
+
+    scores_list = batched_predicate_scores_from_embeddings(
+        q_fused, pv_dev, score_calibration=score_calibration, prior_log_boost=plb,
+    )
+
+    if not _first_inference_printed and batch_metas:
+        m0 = batch_metas[0]
+        print("\n" + "=" * 80)
+        print("第一条推理（双粒度融合 dual_ve_fs）")
+        print("=" * 80)
+        print(f"  image_path: {m0['image_path']}")
+        print(f"  subject: {m0['subject_obj']['class_name']}")
+        print(f"  object: {m0['object_obj']['class_name']}")
+        print(f"  fusion_alpha (VE weight): {fusion_alpha}")
+        print(f"  score_calibration: {score_calibration}")
+        print(f"  VE emb norm: {ve_stack[0].norm().item():.4f}, FS emb norm: {fs_stack[0].norm().item():.4f}")
+        print(f"  Fused emb norm: {q_fused[0].norm().item():.4f}")
+        top10 = sorted(scores_list[0], key=lambda x: x["similarity"], reverse=True)[:10]
+        for i, s in enumerate(top10, 1):
+            print(f"  {i:2d}. {s['predicate']:20s}: {s['similarity']:.6f}")
+        print("=" * 80 + "\n")
+        _first_inference_printed = True
+
+    for meta, scores in zip(batch_metas, scores_list):
+        append_pair_results(
+            meta["subject_id"], meta["object_id"],
+            meta["subject_obj"], meta["object_obj"],
+            scores, gt_relations_map, image_id, image_candidates,
+        )
+
+
 def process_data_shard(
     gpu_id,
     worker_id,
@@ -853,31 +1235,57 @@ def process_data_shard(
     predicate_templates_json: Optional[str] = None,
     predicate_infer_chunk_size: int = 128,
     use_predicate_level_families: bool = True,
+    infer_batch_size: int = 32,
+    max_batch_size: int = 32,
+    query_segment: str = "full",
+    score_calibration: str = "raw",
+    query_fusion: str = "single",
+    fusion_alpha: float = 0.5,
+        so_prior_path: str = "",
+        so_prior_beta: float = 0.0,
+        sgcls: bool = False,
+        object_pred_map: Optional[Dict[str, str]] = None,
 ):
     """
     在指定 GPU 上由 worker_id 进程处理 data_shard（Stage3 版本）。
 
-    同一 GPU 上多 worker 时各自加载完整 Engine；谓词向量仅预计算一次，经 gpu_predicate_locks[gpu_id]
-    串行化写入 predicate_vectors_dict[gpu_id] 供同卡其它 worker 读取。
+    每卡仅应启动一个 worker：单进程内对「有 CoT 的 pair」做 engine.infer 批量前向，显存只保留一份模型。
+    谓词向量预计算一次写入 predicate_vectors_dict[gpu_id]（多卡时各卡各算一次）。
 
     Args:
         gpu_predicate_locks: 长度等于 GPU 数的 Manager Lock 列表，一把锁对应一块卡上的谓词预计算互斥。
         predicate_templates_json: 外置谓词探针 JSON；None 则单句模板。
         predicate_infer_chunk_size: 预计算谓词 embedding 时的 infer 批大小。
         use_predicate_level_families: 是否启用 JSON 内 relation_families + family_templates。
+        infer_batch_size: 每张图内 pair 推理的批大小（一次 engine.infer 最多本数）。
+        max_batch_size: 传给 TransformersEngine，应 >= infer_batch_size。
+        score_calibration: "raw"=原始 cosine, "zscore"=pair 内 Z-score 归一化。
+        query_fusion: "single"=单段, "dual_ve_fs"=VE+FS 双粒度融合。
+        fusion_alpha: dual_ve_fs 融合权重，alpha*VE + (1-alpha)*FS。
+        so_prior_path: build_so_predicate_prior.py 生成的 JSON 路径；空则关闭。
+        so_prior_beta: 先验权重 beta（sim += beta * log P(pred|s_cls,o_cls)）。
+        sgcls: 为 True 时用 object_pred_map 替换各物体的 class_name（PredCls 为 False）。
+        object_pred_map: ``"{image_id}_{obj_id}"`` -> 预测类名；仅 sgcls 时非 None。
     """
     worker_tag = f"{gpu_id}:{worker_id}"
     device = f'cuda:{gpu_id}'
+    torch_device = torch.device(device)
     torch.cuda.set_device(gpu_id)
 
     try:
         progress_queue.put((worker_tag, f"GPU{gpu_id} worker{worker_id}: 开始加载模型..."))
+
+        ib = max(1, int(infer_batch_size))
+        mbs = max(1, int(max_batch_size))
+        if mbs < ib:
+            mbs = ib
 
         engine_kw = dict(
             task_type='embedding',
             torch_dtype=torch.float16,
             attn_impl=attn_impl,
             device_map={'': gpu_id},
+            max_batch_size=mbs,
         )
         if adapter_path:
             engine_kw['adapters'] = [adapter_path]
@@ -904,7 +1312,38 @@ def process_data_shard(
                 )
 
         predicate_vectors = predicate_vectors_dict[gpu_id]
-        
+        pv_dev = _predicate_vectors_to_device(
+            predicate_vectors, torch_device, dtype=torch.float16
+        )
+
+        so_prior_obj: Optional[SOPairPrior] = None
+        _sp = (so_prior_path or "").strip()
+        if _sp and so_prior_beta > 0:
+            _abs_sp = os.path.abspath(os.path.expanduser(_sp))
+            if os.path.isfile(_abs_sp):
+                try:
+                    so_prior_obj = load_so_pair_prior_json(_abs_sp)
+                    progress_queue.put(
+                        (
+                            worker_tag,
+                            f"GPU{gpu_id} w{worker_id}: 已加载 (s,o) 谓词先验 {_abs_sp} beta={so_prior_beta}",
+                        )
+                    )
+                except Exception as e:
+                    progress_queue.put(
+                        (
+                            worker_tag,
+                            f"⚠️  GPU{gpu_id} w{worker_id}: 加载 so_prior 失败，将忽略: {e}",
+                        )
+                    )
+            else:
+                progress_queue.put(
+                    (
+                        worker_tag,
+                        f"⚠️  GPU{gpu_id} w{worker_id}: so_prior 文件不存在: {_abs_sp}",
+                    )
+                )
+
         # 处理该GPU的数据分片
         per_image_candidates = {}
         all_relations_info = []
@@ -912,18 +1351,18 @@ def process_data_shard(
         total_images = len(data_shard)
         missing_cot_count = 0  # 统计没有CoT描述的样本数
         total_pairs_checked = 0  # 统计检查的配对总数
-        
+
         # 发送开始处理的消息
         progress_queue.put(
-            (worker_tag, f"GPU{gpu_id} worker{worker_id}: 开始处理 {total_images} 张图片")
+            (worker_tag, f"GPU{gpu_id} worker{worker_id}: 开始处理 {total_images} 张图片 (pair batch={ib}, engine max_batch={mbs})")
         )
-        
+
         for img_idx, img_data in enumerate(data_shard):
-            image_id = img_data['image_id']
-            image_path = img_data['image_path']
-            objects = img_data['objects']
-            relations = img_data['relations']
-            
+            image_id = img_data["image_id"]
+            image_path = img_data["image_path"]
+            objects = img_data["objects"]
+            relations = img_data["relations"]
+
             # 检查图像是否存在
             if not os.path.exists(image_path):
                 progress_queue.put(
@@ -931,152 +1370,291 @@ def process_data_shard(
                 )
                 continue
 
-            try:
-                with Image.open(image_path) as img:
-                    original_width, original_height = img.size
-            except Exception as e:
-                progress_queue.put(
-                    (
-                        worker_tag,
-                        f"⚠️  GPU{gpu_id} w{worker_id}: 无法读取图像尺寸 {image_path}: {str(e)}",
+            need_image_meta = use_original_query or use_image
+            original_width, original_height = 1024, 1024
+            image_pil = None
+            if need_image_meta:
+                try:
+                    with Image.open(image_path) as img:
+                        original_width, original_height = img.size
+                        if use_image:
+                            image_pil = img.convert("RGB")
+                except Exception as e:
+                    progress_queue.put(
+                        (
+                            worker_tag,
+                            f"⚠️  GPU{gpu_id} w{worker_id}: 无法读取图像 {image_path}: {str(e)}",
+                        )
                     )
-                )
-                continue
-            
-            # 创建物体ID到物体信息的映射
-            obj_dict = {obj['id']: obj for obj in objects}
-            
+                    continue
+
+            # 物体映射：SGCLS 下推理用预测类名，CoT 查找仍用 GT 类名（兼容 Stage2 的 id / 名称键）
+            obj_dict_gt = {obj["id"]: obj for obj in objects}
+            if sgcls and object_pred_map is not None:
+                obj_dict = {
+                    oid: make_sgcls_object_view(o, image_id, object_pred_map)
+                    for oid, o in obj_dict_gt.items()
+                }
+            else:
+                obj_dict = obj_dict_gt
+
             # 初始化该图片的候选列表
             image_candidates = []
             image_relation_idx = 0
-            
+
+            def append_pair_results(
+                subject_id: Any,
+                object_id: Any,
+                subject_obj: Dict[str, Any],
+                object_obj: Dict[str, Any],
+                predicate_scores: List[Dict[str, Any]],
+                gt_relations_map: Dict,
+                image_id: Any,
+                image_candidates: List[Dict[str, Any]],
+            ) -> None:
+                nonlocal image_relation_idx
+                has_gt = (subject_id, object_id) in gt_relations_map
+                gt_predicates = gt_relations_map.get((subject_id, object_id), [])
+                if has_gt:
+                    for gt_predicate in gt_predicates:
+                        all_relations_info.append(
+                            {
+                                "relation_idx": -1,
+                                "image_id": image_id,
+                                "image_relation_idx": image_relation_idx,
+                                "subject_id": subject_id,
+                                "object_id": object_id,
+                                "subject": subject_obj["class_name"],
+                                "object": object_obj["class_name"],
+                                "gt_predicate": gt_predicate,
+                            }
+                        )
+                        image_relation_idx += 1
+                relation_idx_start = image_relation_idx - len(gt_predicates) if has_gt else -1
+                for pred_score in predicate_scores:
+                    is_correct = bool(has_gt and pred_score["predicate"] in gt_predicates)
+                    relation_idx = -1
+                    if is_correct and has_gt:
+                        for idx, gt_pred in enumerate(gt_predicates):
+                            if gt_pred == pred_score["predicate"]:
+                                relation_idx = relation_idx_start + idx
+                                break
+                    image_candidates.append(
+                        {
+                            "relation_idx": relation_idx,
+                            "global_relation_idx": -1,
+                            "image_id": image_id,
+                            "subject_id": subject_id,
+                            "object_id": object_id,
+                            "subject": subject_obj["class_name"],
+                            "object": object_obj["class_name"],
+                            "gt_predicate": gt_predicates[0] if gt_predicates else None,
+                            "gt_predicates": gt_predicates,
+                            "predicted_predicate": pred_score["predicate"],
+                            "similarity": pred_score["similarity"],
+                            "is_correct": is_correct,
+                            "has_gt": has_gt,
+                        }
+                    )
+
             # 创建GT关系映射
             gt_relations_map = {}
             for relation in relations:
-                subject_id = relation['subject_id']
-                object_id = relation['object_id']
-                gt_predicate = relation['predicate']
+                subject_id = relation["subject_id"]
+                object_id = relation["object_id"]
+                gt_predicate = relation["predicate"]
                 if (subject_id, object_id) not in gt_relations_map:
                     gt_relations_map[(subject_id, object_id)] = []
                 gt_relations_map[(subject_id, object_id)].append(gt_predicate)
-            
-            # 对所有物体进行两两配对预测（参照stage3.py的处理逻辑）
+
+            # 对所有物体进行两两配对：先收集有 CoT 的 pair，再批量 infer
             object_ids = list(obj_dict.keys())
+            pending_metas: List[Dict[str, Any]] = []
+            pending_requests: List[InferRequest] = []
+
+            def flush_pending() -> None:
+                nonlocal pending_metas, pending_requests
+                global _first_inference_printed
+                if not pending_metas:
+                    return
+                batch_metas = pending_metas
+                batch_reqs = pending_requests
+                pending_metas = []
+                pending_requests = []
+
+                def run_one_one() -> None:
+                    nonlocal missing_cot_count
+                    for meta, req in zip(batch_metas, batch_reqs):
+                        scores = predict_relation(
+                            engine,
+                            meta["image_path"],
+                            meta["subject_obj"],
+                            meta["object_obj"],
+                            meta["original_width"],
+                            meta["original_height"],
+                            meta["cot_description"],
+                            predicate_vectors=predicate_vectors,
+                            use_original_query=use_original_query,
+                            use_image=use_image,
+                            query_segment=query_segment,
+                            so_prior=so_prior_obj,
+                            so_prior_beta=so_prior_beta,
+                        )
+                        if scores is None:
+                            missing_cot_count += 1
+                            continue
+                        append_pair_results(
+                            meta["subject_id"],
+                            meta["object_id"],
+                            meta["subject_obj"],
+                            meta["object_obj"],
+                            scores,
+                            gt_relations_map,
+                            image_id,
+                            image_candidates,
+                        )
+
+                try:
+                    if query_fusion == "dual_ve_fs":
+                        _run_batch_dual_fusion(
+                            engine, batch_metas, batch_reqs, pv_dev, torch_device,
+                            score_calibration, fusion_alpha, use_image, image_pil,
+                            use_original_query, gt_relations_map, image_id,
+                            image_candidates, append_pair_results,
+                            so_prior_obj, so_prior_beta,
+                        )
+                    else:
+                        resp_list = engine.infer(batch_reqs)
+                        q_stack = torch.stack(
+                            [torch.tensor(r.data[0].embedding, dtype=torch.float16) for r in resp_list]
+                        ).to(torch_device)
+                        plb = None
+                        if so_prior_obj is not None and so_prior_beta > 0:
+                            plb = so_prior_obj.batch_log_boost(
+                                batch_metas, so_prior_beta, torch_device, torch.float16
+                            )
+                        scores_list = batched_predicate_scores_from_embeddings(
+                            q_stack,
+                            pv_dev,
+                            score_calibration=score_calibration,
+                            prior_log_boost=plb,
+                        )
+
+                        if not _first_inference_printed and batch_metas:
+                            m0 = batch_metas[0]
+                            q0 = q_stack[0]
+                            qt = m0["query_text"]
+                            print("\n" + "=" * 80)
+                            print("第一条推理的输入和输出（批量模式：展示批内第 1 条）")
+                            print("=" * 80)
+                            print(f"\n【输入信息】")
+                            print(f"  image_path: {m0['image_path']}")
+                            print(
+                                f"  subject: {m0['subject_obj']['class_name']} (bbox: {m0['subject_obj']['bbox']})"
+                            )
+                            print(
+                                f"  object: {m0['object_obj']['class_name']} (bbox: {m0['object_obj']['bbox']})"
+                            )
+                            print(f"  use_image: {use_image}")
+                            print(f"  use_original_query: {use_original_query}")
+                            print(f"  score_calibration: {score_calibration}")
+                            print(f"\n【CoT描述文本（前500字符）】")
+                            print(f"  {qt[:500]}..." if len(qt) > 500 else f"  {qt}")
+                            print(f"\n【Embedding输出】")
+                            print(f"  embedding shape: {tuple(q0.shape)}")
+                            print(f"  embedding dtype: {q0.dtype}")
+                            print(f"  embedding sample (first 10 values): {q0[:10].detach().cpu().tolist()}")
+                            print("=" * 80 + "\n")
+                            top10 = sorted(scores_list[0], key=lambda x: x["similarity"], reverse=True)[:10]
+                            print("\n" + "=" * 80)
+                            print("第一条推理的最终输出（Top-10谓词）")
+                            print("=" * 80)
+                            for i, score in enumerate(top10, 1):
+                                print(f"  {i:2d}. {score['predicate']:20s}: {score['similarity']:.6f}")
+                            print("=" * 80 + "\n")
+                            _first_inference_printed = True
+
+                        for meta, scores in zip(batch_metas, scores_list):
+                            append_pair_results(
+                                meta["subject_id"],
+                                meta["object_id"],
+                                meta["subject_obj"],
+                                meta["object_obj"],
+                                scores,
+                                gt_relations_map,
+                                image_id,
+                                image_candidates,
+                            )
+                except Exception as e:
+                    progress_queue.put(
+                        (
+                            worker_tag,
+                            f"⚠️  GPU{gpu_id} w{worker_id}: 批量 infer 失败，回退逐条: {str(e)}",
+                        )
+                    )
+                    run_one_one()
+
             for i, subject_id in enumerate(object_ids):
                 for j, object_id in enumerate(object_ids):
                     if i == j:
                         continue
-                    
+
                     subject_obj = obj_dict[subject_id]
                     object_obj = obj_dict[object_id]
-                    
-                    subject_name = subject_obj['class_name'].strip()
-                    object_name = object_obj['class_name'].strip()
+
+                    subject_name_gt = obj_dict_gt[subject_id]["class_name"].strip()
+                    object_name_gt = obj_dict_gt[object_id]["class_name"].strip()
                     total_pairs_checked += 1
-                    
-                    # 尝试多种key格式查找CoT描述（优先使用物体ID，向后兼容类别名）
-                    cot_description = None
-                    key_formats = []
-                    
-                    # 优先尝试使用物体ID的key格式
-                    key_formats.extend([
-                        (str(image_id), subject_id, object_id),
-                        (image_id, subject_id, object_id),
-                    ])
-                    if isinstance(image_id, str) and image_id.isdigit():
-                        key_formats.append((int(image_id), subject_id, object_id))
-                    
-                    # 向后兼容：如果没有找到，尝试使用类别名的key格式
-                    key_formats.extend([
-                        (str(image_id), subject_name, object_name),
-                        (image_id, subject_name, object_name),
-                    ])
-                    if isinstance(image_id, str) and image_id.isdigit():
-                        key_formats.append((int(image_id), subject_name, object_name))
-                    
-                    for key_format in key_formats:
-                        if key_format and key_format in cot_map:
-                            cot_description = cot_map[key_format]
-                            break
-                    
-                    # 如果找不到CoT描述，跳过该配对
+
+                    cot_description = lookup_cot_description(
+                        cot_map,
+                        image_id,
+                        subject_id,
+                        object_id,
+                        subject_name_gt,
+                        object_name_gt,
+                    )
                     if not cot_description or not cot_description.strip():
                         missing_cot_count += 1
                         continue
-                    
-                    # 预测关系
-                    predicate_scores = predict_relation(
-                        engine, image_path,
-                        subject_obj, object_obj,
-                        original_width, original_height,
+
+                    query_text = build_pair_query_text(
+                        subject_obj,
+                        object_obj,
                         cot_description,
-                        predicate_vectors=predicate_vectors,
-                        use_original_query=use_original_query,
-                        use_image=use_image
+                        original_width,
+                        original_height,
+                        use_original_query,
+                        query_segment=query_segment,
                     )
-                    
-                    # 如果推理失败（返回None），跳过该配对
-                    if predicate_scores is None:
-                        missing_cot_count += 1
-                        continue
-                    
-                    # 判断该配对是否有GT关系
-                    has_gt = (subject_id, object_id) in gt_relations_map
-                    gt_predicates = gt_relations_map.get((subject_id, object_id), [])
-                    
-                    # 记录关系信息（只记录有GT的配对）
-                    if has_gt:
-                        for gt_predicate in gt_predicates:
-                            all_relations_info.append({
-                                'relation_idx': -1,  # 将在主进程重新分配
-                                'image_id': image_id,
-                                'image_relation_idx': image_relation_idx,
-                                'subject_id': subject_id,
-                                'object_id': object_id,
-                                'subject': subject_obj['class_name'],
-                                'object': object_obj['class_name'],
-                                'gt_predicate': gt_predicate
-                            })
-                            image_relation_idx += 1
-                    
-                    # 计算该配对对应的关系索引起始值
-                    relation_idx_start = image_relation_idx - len(gt_predicates) if has_gt else -1
-                    
-                    # 将该配对的50个谓词候选加入候选池
-                    for pred_score in predicate_scores:
-                        is_correct = False
-                        if has_gt and pred_score['predicate'] in gt_predicates:
-                            is_correct = True
-                        
-                        # 如果预测正确，找到对应的关系索引
-                        relation_idx = -1
-                        if is_correct and has_gt:
-                            # 找到该谓词在gt_predicates中的位置
-                            for idx, gt_pred in enumerate(gt_predicates):
-                                if gt_pred == pred_score['predicate']:
-                                    relation_idx = relation_idx_start + idx
-                                    break
-                        
-                        image_candidates.append({
-                            'relation_idx': relation_idx,
-                            'global_relation_idx': -1,  # 将在主进程重新分配
-                            'image_id': image_id,
-                            'subject_id': subject_id,
-                            'object_id': object_id,
-                            'subject': subject_obj['class_name'],
-                            'object': object_obj['class_name'],
-                            'gt_predicate': gt_predicates[0] if gt_predicates else None,
-                            'gt_predicates': gt_predicates,
-                            'predicted_predicate': pred_score['predicate'],
-                            'similarity': pred_score['similarity'],
-                            'is_correct': is_correct,
-                            'has_gt': has_gt
-                        })
-            
+                    pending_metas.append(
+                        {
+                            "subject_id": subject_id,
+                            "object_id": object_id,
+                            "subject_obj": subject_obj,
+                            "object_obj": object_obj,
+                            "cot_description": cot_description,
+                            "query_text": query_text,
+                            "image_path": image_path,
+                            "original_width": original_width,
+                            "original_height": original_height,
+                        }
+                    )
+                    pending_requests.append(
+                        InferRequest(
+                            messages=[{"role": "user", "content": query_text}],
+                            images=[image_pil] if image_pil else None,
+                        )
+                    )
+                    if len(pending_metas) >= ib:
+                        flush_pending()
+
+            flush_pending()
+
             per_image_candidates[image_id] = image_candidates
-            
+
             processed_images += 1
-            
+
             # 更新进度（每5张图片更新一次）
             if processed_images % 5 == 0 or processed_images == total_images:
                 pct = processed_images * 100 // total_images if total_images else 100
@@ -1148,6 +1726,14 @@ def main():
         help='不使用外置 JSON，每个谓词仅一句 The subject is <p> the object',
     )
     parser.add_argument(
+        '--query_segment',
+        choices=QUERY_SEGMENT_CHOICES,
+        default='full',
+        help='从 CoT 全文中提取指定段落作为 embedding query（full=全文, '
+        'visual_evidence=仅 VISUAL_EVIDENCE, ve_summary=VE+FINAL_SUMMARY）。'
+        '需与训练时 --query-segment 设置一致',
+    )
+    parser.add_argument(
         '--predicate_infer_chunk_size',
         type=int,
         default=128,
@@ -1169,7 +1755,65 @@ def main():
         '--num_workers_per_gpu',
         type=int,
         default=1,
-        help='每块 GPU 上并行 worker 数（每 worker 独立加载一份模型；默认 1。>1 为数据并行切分该卡上的图片子集，显存约按 worker 数倍增）',
+        help='已废弃：本脚本强制每 GPU 仅 1 个 worker（单实例 + 批量推理）。传入 >1 将被忽略并告警。',
+    )
+    parser.add_argument(
+        '--infer_batch_size',
+        type=int,
+        default=32,
+        help='每张图内有 CoT 的物体对，一次 engine.infer 合并的最大条数（默认 32；OOM 可调小）',
+    )
+    parser.add_argument(
+        '--max_batch_size',
+        type=int,
+        default=32,
+        help='TransformersEngine.max_batch_size，应 >= infer_batch_size（默认与 infer_batch_size 相同）',
+    )
+    parser.add_argument(
+        '--score_calibration',
+        choices=('raw', 'zscore'),
+        default='raw',
+        help='pair 级打分校准：raw=原始 cosine，zscore=pair 内 Z-score 归一化'
+             '（使 pair 间排序基于谓词的相对突出度而非绝对相似度）',
+    )
+    parser.add_argument(
+        '--query_fusion',
+        choices=('single', 'dual_ve_fs'),
+        default='single',
+        help='查询融合策略：single=单段 query（由 --query_segment 控制），'
+             'dual_ve_fs=双粒度 VE+FS embedding 加权融合（推理量翻倍）',
+    )
+    parser.add_argument(
+        '--fusion_alpha',
+        type=float,
+        default=0.5,
+        help='dual_ve_fs 融合权重：alpha*VE + (1-alpha)*FS。默认 0.5',
+    )
+    parser.add_argument(
+        '--so_prior_json',
+        type=str,
+        default='/public/home/xiaojw2025/Data/stage3/so_pair_prior_vg150_train.json',
+        help='(s_cls,o_cls) 谓词 log 先验 JSON（build_so_predicate_prior.py 生成）；'
+             '空字符串表示关闭。须用训练/验证集统计，勿在测试集上调 beta。',
+    )
+    parser.add_argument(
+        '--so_prior_beta',
+        type=float,
+        default=0.02,
+        help='先验权重：在 zscore 之前 sim[p] += beta * log P(p|s_cls,o_cls)。0=关闭',
+    )
+    parser.add_argument(
+        '--sgcls',
+        action='store_true',
+        default=True,
+        help='SGCLS：物体类别使用 --object_pred_json 的 pred_class（query / 输出字段 subject、object / so_prior）；'
+             '默认关闭即 PredCls（GT class_name）。CoT 仍按 (image_id,subj_id,obj_id) 与 GT 名称查找 Stage2。',
+    )
+    parser.add_argument(
+        '--object_pred_json',
+        type=str,
+        default="/public/home/xiaojw2025/Data/sgcls_results/stage0_5000_acc_object_class_results.json",
+        help=f'仅在与 --sgcls 同时使用时加载；Stage0 格式 predictions[].obj_id/image_id/pred_class。默认: {DEFAULT_OBJECT_PRED_JSON}',
     )
     args = parser.parse_args()
     
@@ -1198,13 +1842,44 @@ def main():
     use_lvl = not args.no_predicate_level_families
     print(f"  谓词探针模板: {'单句模式' if tmpl_path is None else tmpl_path}")
     print(f"  Level annotation (族级模板): {'开' if use_lvl and tmpl_path else '关'}")
+    print(f"  Query 段落: {args.query_segment}")
     print(f"  谓词 infer chunk: {args.predicate_infer_chunk_size}")
     print(f"  结果保存: {'完整 (--full_output)' if args.full_output else '轻量（仅 summary + pair-top1 精简 per_image_all_candidates）'}")
-    nwp = max(1, int(args.num_workers_per_gpu))
-    print(f"  每 GPU worker 数: {nwp}（总并行进程约 {nwp} × 所用 GPU 数）")
-    if nwp > 1:
-        print("  ⚠️  每卡多 worker 会加载多份模型，请确认显存充足；CUDA 上多流并发由驱动调度，提速因模型与批次而异")
+    nwp_req = max(1, int(args.num_workers_per_gpu))
+    nwp = 1
+    if nwp_req > 1:
+        print(
+            "  ⚠️  --num_workers_per_gpu>1 已忽略：本脚本为单卡单实例，请用 --infer_batch_size / --max_batch_size 提速"
+        )
+    ibs = max(1, int(args.infer_batch_size))
+    mbs = max(1, int(args.max_batch_size))
+    if mbs < ibs:
+        mbs = ibs
+        print(f"  ⚠️  max_batch_size 已上调为 infer_batch_size={ibs}")
+    print(f"  pair 批量 infer_batch_size: {ibs}")
+    print(f"  TransformersEngine max_batch_size: {mbs}")
+    print(f"  每 GPU worker 数: {nwp}（固定单实例）")
+    print(f"  打分校准: {args.score_calibration}")
+    print(f"  查询融合: {args.query_fusion}" + (f" (alpha={args.fusion_alpha})" if args.query_fusion == "dual_ve_fs" else ""))
+    _spj = (args.so_prior_json or "").strip()
+    print(f"  (s,o) 谓词先验: {_spj or '关闭'}  beta={args.so_prior_beta}")
+    print(f"  设定: {'SGCLS（物体类来自 object_pred_json）' if args.sgcls else 'PredCls（物体类=GT）'}")
+    if args.sgcls:
+        print(f"  object_pred_json: {args.object_pred_json}")
     print("="*80)
+
+    object_pred_map: Optional[Dict[str, str]] = None
+    if args.sgcls:
+        _opj = os.path.abspath(os.path.expanduser((args.object_pred_json or "").strip()))
+        if not _opj or not os.path.isfile(_opj):
+            print(f"❌ 错误: --sgcls 需要有效的 --object_pred_json 文件: {_opj!r}")
+            return
+        try:
+            object_pred_map = load_object_pred_map_stage0(_opj)
+            print(f"\n📖 SGCLS 已加载物体预测: {_opj}（{len(object_pred_map)} 条）")
+        except Exception as e:
+            print(f"❌ 错误: 加载 object_pred_json 失败: {e}")
+            return
 
     # 检测可用GPU数量
     if not torch.cuda.is_available():
@@ -1267,10 +1942,10 @@ def main():
         print(f"   LoRA 适配器: {adapter_path}")
     print(f"   注意力机制: {_attn_type}")
     
-    num_workers_per_gpu = max(1, int(args.num_workers_per_gpu))
+    num_workers_per_gpu = nwp
 
     print(
-        f"\n📊 数据分片: {total_images} 张图 → {num_gpus} 块 GPU，每卡最多 {num_workers_per_gpu} 个 worker"
+        f"\n📊 数据分片: {total_images} 张图 → {num_gpus} 块 GPU，每卡 {num_workers_per_gpu} 个 worker（单实例批量）"
     )
     if total_images == 0:
         print("❌ 错误: 输入数据为空，无法进行分片")
@@ -1298,7 +1973,7 @@ def main():
                 data_jobs.append((g, w, sub))
                 n_sub += 1
         print(
-            f"   GPU {g}: {len(chunk)} 张 (索引 {g_start}-{g_end - 1}) → {n_sub} 个 worker 子分片"
+            f"   GPU {g}: {len(chunk)} 张 (索引 {g_start}-{g_end - 1}) → {n_sub} 个进程子分片"
         )
 
     if not data_jobs:
@@ -1306,7 +1981,7 @@ def main():
         return
 
     print(
-        f"\n🚀 启动 {len(data_jobs)} 个推理进程（{num_gpus} GPU × 每卡至多 {num_workers_per_gpu} worker）...\n"
+        f"\n🚀 启动 {len(data_jobs)} 个推理进程（{num_gpus} GPU × 每卡 {num_workers_per_gpu} worker）...\n"
     )
 
     predicate_templates_json = None if args.no_predicate_templates_json else args.predicate_templates_json
@@ -1339,6 +2014,16 @@ def main():
                 predicate_templates_json,
                 args.predicate_infer_chunk_size,
                 not args.no_predicate_level_families,
+                ibs,
+                mbs,
+                args.query_segment,
+                args.score_calibration,
+                args.query_fusion,
+                args.fusion_alpha,
+                args.so_prior_json,
+                args.so_prior_beta,
+                args.sgcls,
+                object_pred_map,
             ),
         )
         p.start()
@@ -1639,6 +2324,12 @@ def main():
             if args.no_predicate_templates_json
             else (not args.no_predicate_level_families)
         ),
+        'query_segment': args.query_segment,
+        'score_calibration': args.score_calibration,
+        'query_fusion': args.query_fusion,
+        'fusion_alpha': args.fusion_alpha if args.query_fusion == 'dual_ve_fs' else None,
+        'so_prior_json': (args.so_prior_json or '').strip() or None,
+        'so_prior_beta': float(args.so_prior_beta),
         'predicate_probe': 'multi_template_max_sim',
         'total_images': len(per_image_candidates),
         'total_gt_relations': len(all_relations_info),
@@ -1656,6 +2347,9 @@ def main():
         'avg_gt_pairs_per_image': total_gt_pairs / len(per_image_candidates) if len(per_image_candidates) > 0 else 0,
         'missing_cot_count': total_missing_cot,
         'total_pairs_checked': total_pairs_checked,
+        'infer_batch_size': ibs,
+        'max_batch_size': mbs,
+        'num_workers_per_gpu': nwp,
     }
     if args.full_output:
         summary_common['total_top100_candidates'] = total_top100_candidates
